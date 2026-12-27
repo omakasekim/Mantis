@@ -185,6 +185,25 @@ impl Strip<'_> {
                 }
                 self.solve(level, *t, quotient)
             }
+            Node::Keccak(v) => {
+                // The hash of bytes that are known, cut into the same parts.
+                let input = a.hash_input(&a.as_const(g)?)?;
+                let mut at: u32 = v.iter().map(|x| a.width(*x)).sum();
+                if input.len() * 8 != at as usize {
+                    return None;
+                }
+                let (input, mut found) = (a.big(BigUint::from_bytes_be(&input), at), None);
+                for x in v {
+                    let part = a.extract(at - 1, at - a.width(*x), input);
+                    at -= a.width(*x);
+                    if !a.ground(*x) {
+                        found = found.or_else(|| self.solve(level, *x, part));
+                    } else if a.as_const(*x).is_some() && *x != part {
+                        return None;
+                    }
+                }
+                found
+            }
             _ => None,
         }
     }

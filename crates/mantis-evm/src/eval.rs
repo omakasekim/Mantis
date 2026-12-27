@@ -1,12 +1,12 @@
 //! The value of a term when every variable has one. Used to replay counterexamples, to test runs against a
 //! specification, and to test the simplifier.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use num_bigint::BigUint;
 
-use crate::term::{Arena, Fun, Node, T, bin, keccak, low64, mask, pow2, slt, to_bytes};
+use crate::term::{Arena, Fun, Node, T, bin, children, keccak, low64, mask, pow2, slt, to_bytes};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Val {
@@ -45,6 +45,8 @@ type R<X> = Result<X, Undecided>;
 
 const MAX_STEPS: u64 = 400_000;
 const MAX_CALLS: u32 = 400;
+/// So many values are gone through for a statement about all of them.
+const MAX_VALUES: usize = 4096;
 
 pub struct Eval<'a> {
     arena: &'a Arena,
@@ -253,16 +255,150 @@ impl<'a> Eval<'a> {
                 }
                 Val::Bv(sum)
             }
-            Node::Forall(l, w, body) => {
-                // Values can only refute it; for few of them it could be decided, but that is of no use.
-                for s in self.model.samples.clone() {
-                    if s.bits() <= u64::from(*w) && !self.with_bound(vec![(*l, s)], |e| e.truth(*body))? {
-                        return Ok(b(false));
+            Node::Forall(l, w, body) => b(self.for_all(*l, *w, *body)?),
+        })
+    }
+
+    /// Whether a statement is true for all values of its variable.
+    fn for_all(&mut self, level: u32, w: u32, body: T) -> R<bool> {
+        let (values, all) = match self.range(level, w, body).or_else(|| self.special(level, w, body)) {
+            Some(v) => (v, true),
+            // Values can only refute it then.
+            None => (self.model.samples.clone(), false),
+        };
+        let mut open = None;
+        for v in values.into_iter().filter(|v| v.bits() <= u64::from(w)) {
+            match self.with_bound(vec![(level, v)], |e| e.truth(body)) {
+                Ok(true) => {}
+                Ok(false) => return Ok(false),
+                Err(e) => open = Some(e),
+            }
+        }
+        match open {
+            Some(e) => Err(e),
+            None if all => Ok(true),
+            None => Err(Undecided("a statement about all values cannot be decided by trying some")),
+        }
+    }
+
+    /// Whether the variable of this level, or one inside of it, occurs.
+    fn inside(&self, t: T, level: u32) -> bool {
+        let a = self.arena;
+        !a.ground(t) && a.reachable(&[t]).iter().any(|x| matches!(&*a.node(*x), Node::Bound(l, _) if *l >= level))
+    }
+
+    /// Whether this is such a variable alone, perhaps made wider with zeros.
+    fn variable(&self, t: T, level: u32) -> bool {
+        let a = self.arena;
+        match &*a.node(t) {
+            Node::Bound(l, _) => *l >= level,
+            Node::Concat(v) => v
+                .split_last()
+                .is_some_and(|(x, zeros)| zeros.iter().all(|z| a.as_u64(*z) == Some(0)) && self.variable(*x, level)),
+            _ => false,
+        }
+    }
+
+    /// All values there are, or all below an end from which on the body is plainly true: `i < end ==> ...`.
+    pub fn range(&mut self, level: u32, w: u32, body: T) -> Option<Vec<BigUint>> {
+        let a = self.arena;
+        let mut end = (w < 64).then(|| 1u64 << w);
+        let node = a.node(body);
+        let parts = if let Node::Or(v) = &*node { &v[..] } else { &[body] };
+        for p in parts {
+            let Node::Not(x) = &*a.node(*p) else { continue };
+            let guard = a.node(*x);
+            let guards = if let Node::And(v) = &*guard { &v[..] } else { std::slice::from_ref(x) };
+            for x in guards {
+                // Variables further inside are not free here, so this is the one of this level.
+                if let Node::Ult(i, n) = &*a.node(*x)
+                    && self.variable(*i, level)
+                    && !self.inside(*n, level)
+                    && let Ok(n) = self.bv(*n)
+                    && let Some(n) = low64(&n)
+                {
+                    end = Some(end.map_or(n, |e| e.min(n)));
+                }
+            }
+        }
+        end.filter(|n| *n <= MAX_VALUES as u64).map(|n| (0..n).map(BigUint::from).collect())
+    }
+
+    /// Values of which one stands for all the others. That there are such is certain if the variable, and those inside
+    /// of it, are only compared with something or used as a key: then two values can be exchanged for each other, unless
+    /// one of them is something they are compared with, or something is stored under it.
+    fn special(&mut self, level: u32, w: u32, body: T) -> Option<Vec<BigUint>> {
+        let a = self.arena;
+        let mut out: BTreeSet<BigUint> = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![body];
+        while let Some(t) = todo.pop() {
+            if !self.inside(t, level) || !seen.insert(t) {
+                continue;
+            }
+            let node = a.node(t);
+            match &*node {
+                // A variable with fewer values than this one could not take the place of all of them.
+                Node::Forall(_, n, _) if *n < w => return None,
+                Node::Eq(x, y) => match (self.variable(*x, level), self.variable(*y, level)) {
+                    (true, true) => {}
+                    (true, false) if !self.inside(*y, level) => _ = out.insert(self.bv(*y).ok()?),
+                    (false, true) if !self.inside(*x, level) => _ = out.insert(self.bv(*x).ok()?),
+                    (false, false) => todo.extend([*x, *y]),
+                    _ => return None,
+                },
+                Node::Select(st, i) => {
+                    if !matches!(&*a.node(*st), Node::Var(..)) || !self.is_key(*i, level) {
+                        return None;
                     }
                 }
-                return Err(Undecided("a statement about all values cannot be decided by trying some"));
+                // What is found under a key can be used in any way.
+                Node::Concat(_) if self.variable(t, level) => return None,
+                Node::Not(_)
+                | Node::And(_)
+                | Node::Or(_)
+                | Node::Ite(..)
+                | Node::Forall(..)
+                | Node::Ult(..)
+                | Node::Slt(..)
+                | Node::Extract(..)
+                | Node::SExt(..)
+                | Node::Concat(_)
+                | Node::Lin(..)
+                | Node::Prod(..)
+                | Node::Bin(..) => todo.extend(children(&node)),
+                _ => return None,
             }
-        })
+        }
+        let mut add = |input: &[u8]| out.extend(input.chunks(32).map(BigUint::from_bytes_be));
+        self.model.preimages.values().for_each(|input| add(input));
+        for v in self.model.vars.values() {
+            if let Val::Words(m) = v {
+                for slot in m.keys() {
+                    add(&to_bytes(slot, 32));
+                    if let Some(input) = a.hash_input(slot) {
+                        add(&input);
+                    }
+                }
+            }
+        }
+        out.retain(|v| v.bits() <= u64::from(w));
+        if out.len() > MAX_VALUES {
+            return None;
+        }
+        let mut other = mask(w);
+        while out.contains(&other) {
+            other -= 1u8;
+        }
+        out.insert(other);
+        Some(out.into_iter().collect())
+    }
+
+    /// Whether this is a slot to which every value of the variables leads in the same way.
+    fn is_key(&self, t: T, level: u32) -> bool {
+        self.variable(t, level)
+            || !self.inside(t, level)
+            || matches!(&*self.arena.node(t), Node::Keccak(v) if v.iter().all(|x| self.is_key(*x, level)))
     }
 
     /// The key whose value lives in the slot, if the slot is one of the mapping.
@@ -470,6 +606,70 @@ mod tests {
             let want = BigUint::from_bytes_be(&real[at..at + n as usize]);
             assert_eq!(Eval::new(&a, &[], &model).bv(t), Ok(want), "round {round}");
         }
+    }
+
+    /// To try a few values says as much of a statement about all of them as to go through every one.
+    #[test]
+    fn a_few_values_stand_for_all() {
+        const W: u32 = 6;
+        let mut r = Rng::new(3);
+        let (mut told, mut left) = ([0, 0], 0);
+        for round in 0..3000 {
+            let a = Arena::new();
+            let (st, c, base) = (a.var("st", Sort::Words), a.var("c", Sort::Bv(W)), a.word(1));
+            let mut m = Model::default();
+            m.vars.insert(c, Val::Bv(r.below(6).into()));
+            let mut words = BTreeMap::new();
+            for _ in 0..r.below(4) {
+                let mut input = to_bytes(&r.below(6).into(), 32);
+                input.extend(to_bytes(&1u8.into(), 32));
+                let slot = if r.below(3) == 0 { r.below(6).into() } else { keccak(&input) };
+                m.preimages.insert(keccak(&input), input);
+                words.insert(slot, BigUint::from(1 + r.below(3)));
+            }
+            m.vars.insert(st, Val::Words(Rc::new(words)));
+            let vars = [a.bound(0, W), a.bound(1, W)];
+            let at = |x: T| a.select(st, a.keccak(&[a.zext(x, 256), base]));
+            // With the last ones, values are not all alike.
+            let kinds = if r.below(4) == 0 { 9 } else { 7 };
+            let formula = |r: &mut Rng, inner: bool| {
+                let mut all = vec![];
+                for _ in 0..2 + r.below(3) {
+                    let (x, y) = (*r.pick(&vars[..1 + usize::from(inner)]), vars[0]);
+                    let t = match r.below(kinds) {
+                        0 => a.eq(x, a.num(r.below(6), W)),
+                        1 => a.eq(x, c),
+                        2 => a.eq(x, y),
+                        3 => a.eq(at(x), a.word(r.below(3))),
+                        4 => a.ule(at(x), at(y)),
+                        5 => a.eq(a.select(st, a.zext(x, 256)), a.word(r.below(3))),
+                        6 => a.ult(a.add(at(x), at(y)), a.word(r.below(5))),
+                        7 => a.ult(x, a.num(r.below(60), W)),
+                        _ => a.eq(x, a.extract(W - 1, 0, at(y))),
+                    };
+                    all.push(if r.below(2) == 0 { a.not(t) } else { t });
+                }
+                if r.below(3) == 0 { a.and(&all) } else { a.or(&all) }
+            };
+            let mut body = formula(&mut r, false);
+            if r.below(2) == 0 {
+                let inner = a.forall(1, W, formula(&mut r, true));
+                body = a.or(&[body, if r.below(2) == 0 { a.not(inner) } else { inner }]);
+            }
+            let Some(few) = Eval::new(&a, &[], &m).special(0, W, body) else {
+                left += 1;
+                continue;
+            };
+            assert!(few.len() < 40);
+            let truth = |v: Vec<BigUint>| {
+                let mut e = Eval::new(&a, &[], &m);
+                v.into_iter().all(|x| e.with_bound(vec![(0, x)], |e| e.truth(body)).unwrap())
+            };
+            let real = truth((0..1u32 << W).map(BigUint::from).collect());
+            assert_eq!(truth(few), real, "round {round}: {:?}", a.node(body));
+            told[usize::from(real)] += 1;
+        }
+        assert!(told[0] > 400 && told[1] > 400 && left > 200, "{told:?} {left}");
     }
 
     #[test]

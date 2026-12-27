@@ -369,6 +369,21 @@ fn statements_about_all_elements() {
     refused(spec, &asm("@invariant forall k in 0..stack[0] + 1: xs[k] != 0"), "invariant 2");
 }
 
+/// What holds for all keys holds for one that is written in the code, and says nothing of other slots.
+#[test]
+fn a_known_key_is_one_of_all() {
+    let spec = "storage mapping(address => uint256) b at 0\ninvariant forall address a: b[a] <= 1000\n\
+                entry any\n  ensures returndata.size == 32 && returndata.word(0) <= 1000";
+    let read = |key: &str, base: u32| {
+        format!(
+            "{key} PUSH0 MSTORE PUSH {base} PUSH 32 MSTORE PUSH 64 PUSH0 KECCAK256 SLOAD PUSH0 MSTORE PUSH 32 PUSH0 RETURN"
+        )
+    };
+    proved(spec, &read("PUSH 0x1234", 0));
+    refused(spec, &read("PUSH 0x1234", 1), "ensures 1");
+    refused(spec, &read("PUSH 0x1234 PUSH 160 SHL", 0), "ensures 1");
+}
+
 /// An invariant is believed before every call, so it must not say what only this call is known to be like.
 #[test]
 fn invariants_that_would_hide_calls() {
