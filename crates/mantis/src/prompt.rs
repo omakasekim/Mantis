@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::judge::Judgement;
 use crate::project::Format;
-use crate::util::{Files, clip, line};
+use crate::util::{Files, clip, digits_only, line};
 
 /// How many bytes one token is counted for. Models count differently; this is the budget's own measure.
 pub const BYTES_PER_TOKEN: u64 = 4;
@@ -263,7 +263,7 @@ pub fn draft(
              these types, and not what the code happens to do.\n\n"
         ));
         // Nobody reads bytecode in digits; its source comes with the other sources, if at all.
-        if text.trim_start_matches("0x").trim().bytes().all(|b| b.is_ascii_hexdigit() || b.is_ascii_whitespace()) {
+        if digits_only(text).is_some() {
             s.push_str("It is bytecode and not shown here.\n");
         } else {
             s.push_str(&fenced(&Files::from([(n.to_string(), clip(text, 60_000).to_string())])));

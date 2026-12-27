@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
-use mantis_core::{Backend, Candidate, Failure, Limits, Task, Verdict};
+use mantis_core::{Backend, Candidate, Failure, Limits, Task, Verdict, sha256};
 use mantis_lemmas::{Entry, Kind, Store, lemmas_in};
 use serde_json::{Value, json};
 
@@ -18,7 +18,7 @@ use crate::log::{Blobs, EVENTS, Event, Log, Outcome, read_events};
 use crate::project::{Approval, CONFIG, Pinned, Project, home, parse_duration};
 use crate::prove::{Finish, Run, State, new_id};
 use crate::report::{Report, items, short_evidence};
-use crate::util::{Files, clean, iso, line, now_ms, read_text, read_tree, write_atomic, write_tree};
+use crate::util::{Files, clean, digits_only, iso, line, now_ms, read_text, read_tree, write_atomic, write_tree};
 use crate::verify::{self, Room, plural};
 use crate::{draft, init, mcp, proc};
 
@@ -616,6 +616,10 @@ fn show_task(p: &Pinned) {
         out(&format!("Axioms a proof may use without showing them: {}\n", clean(&p.axioms.join(", "))));
     }
     for (path, text) in &t.spec {
+        if let Some(code) = digits_only(text) {
+            out(&format!("\n--- {path}\n{} bytes of bytecode, SHA-256 {}\n", code.len(), sha256(&code)));
+            continue;
+        }
         out(&format!("\n--- {path}\n{}", clean(text)));
         if !text.ends_with('\n') {
             out("\n");
@@ -686,13 +690,14 @@ fn spec(here: &Path, c: SpecCommand, tools: &Tools) -> Result<u8, String> {
                 Some(n) => Some((n, read_text(&p.spec_dir().join(n), 1024 * 1024)?)),
                 None => None,
             };
+            let kept = given.as_ref().map(|(n, _)| *n);
             let d = draft::draft(&p, backend, &wish, &files, given, &stop, &warn)?;
             let to = p.state().join("draft");
             if to.exists() {
                 std::fs::remove_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
             }
             write_tree(&to, &d.files)?;
-            for (path, text) in &d.files {
+            for (path, text) in d.files.iter().filter(|f| Some(f.0.as_str()) != kept) {
                 out(&format!("--- {path}\n{}\n", clean(text)));
             }
             d.warnings.iter().for_each(|w| out(&format!("Warning: {}\n", clean(w))));

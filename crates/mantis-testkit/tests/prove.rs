@@ -214,7 +214,7 @@ fn drafts_are_for_a_person() {
     // Code that is there already is shown to the agent, and still there when the draft is taken over.
     let code = "f = (x + y) % 256\n";
     std::fs::write(p.path("p/spec/code.toy"), code).unwrap();
-    p.run(&["spec", "draft", "add two bytes"]).is(3).says("This is a draft").says("--- code.toy");
+    p.run(&["spec", "draft", "add two bytes"]).is(3).says("This is a draft").says("--- spec.toy");
     p.run(&["spec", "accept"]).is(0);
     assert_eq!(std::fs::read_to_string(p.path("p/spec/code.toy")).unwrap(), code);
     p.config(&agent(&["draft-code"], ""));
