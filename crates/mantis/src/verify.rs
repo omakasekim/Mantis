@@ -14,6 +14,11 @@ pub struct Room {
     pub memory_mb: u64,
 }
 
+/// What a checker of this backend may use, if nobody says otherwise. Aeneas loads Mathlib.
+pub fn usual_memory_mb(backend: &str) -> u64 {
+    if backend == "aeneas" { 8192 } else { 4096 }
+}
+
 /// Judges a candidate. `Proved` leaves this function only if the backend has said so in this call and
 /// nothing in its answer speaks against it.
 pub fn check(backend: &dyn Backend, pinned: &Pinned, candidate: &Candidate, room: Room) -> Result<Verdict, Failure> {

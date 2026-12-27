@@ -23,7 +23,7 @@ Put the first three into git. `mantis` finds the project from any folder in it.
 | `[task] notes` | More for the agent. **Approved**, because words can change what is asked for |
 | `[task] axioms` | Axioms that a proof may use beside [those of the backend](#axioms). **Approved** |
 | `[[agent]]` | See [AGENTS.md](AGENTS.md) |
-| `[limits] check_time`, `check_memory_mb` | For one question to a solver, or one run of a checker (120s, 4096) |
+| `[limits] check_time`, `check_memory_mb` | For one question to a solver, or one run of a checker (120s, 4096, for `aeneas` 8192) |
 | `[limits] checks` | Checks at the same time (1) |
 | `[limits] retries`, `attempts`, `tokens`, `prompt`, `answer`, `pause` | See [AGENTS.md](AGENTS.md#when-a-run-stops) |
 | `[notify] command` | Started when a person is needed; `{message}` is the reason |

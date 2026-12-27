@@ -97,8 +97,7 @@ tokens = 1000000        # of the whole run, about 4 bytes each
 "#,
         quoted(name),
         quoted(backend),
-        // It loads Mathlib.
-        if backend == "aeneas" { 8192 } else { 4096 }
+        crate::verify::usual_memory_mb(backend)
     )
 }
 

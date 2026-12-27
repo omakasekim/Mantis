@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use mantis_core::{Backend, Candidate, Limits, Proof, Task, Trusted, Verdict, hash_files, sha256};
 use serde::{Deserialize, Serialize};
@@ -189,11 +190,13 @@ pub struct Expect {
     pub task_hash: Option<String>,
     /// Their own copy of the specification.
     pub spec: Option<Files>,
+    /// For one checker, if not the usual.
+    pub memory_mb: Option<u64>,
 }
 
 /// Checks a bundle. The manifest is only compared with what is found, and never the reason for anything.
 /// `Err`: it could not be checked.
-pub fn recheck(from: &Path, backends: &[Arc<dyn Backend>], expect: &Expect, room: Room) -> Result<Recheck, String> {
+pub fn recheck(from: &Path, backends: &[Arc<dyn Backend>], expect: &Expect, time: Duration) -> Result<Recheck, String> {
     // Links and odd names are refused here, before anything is looked at.
     let mut files = read_tree(from, false)?;
     let text = files.remove(MANIFEST).ok_or_else(|| format!("{} has no {MANIFEST}", from.display()))?;
@@ -257,6 +260,7 @@ pub fn recheck(from: &Path, backends: &[Arc<dyn Backend>], expect: &Expect, room
         .iter()
         .find(|b| b.name() == m.backend)
         .ok_or_else(|| format!("the bundle needs the backend {:?}, which this Mantis does not have", m.backend))?;
+    let room = Room { time, memory_mb: expect.memory_mb.unwrap_or_else(|| verify::usual_memory_mb(&m.backend)) };
     let mut proof = None;
     // A precondition that nothing meets is what somebody would hide in a bundle.
     let work = verify::folder().map_err(|f| f.0)?;

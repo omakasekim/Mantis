@@ -287,9 +287,9 @@ struct RecheckArgs {
     /// For one question to a solver, or one run of a checker
     #[arg(long, value_parser = parse_duration, default_value = "10m")]
     time: std::time::Duration,
-    /// For one checker
-    #[arg(long, default_value_t = 4096)]
-    memory_mb: u64,
+    /// For one checker [default: 4096, for aeneas 8192]
+    #[arg(long, value_name = "MB")]
+    memory_mb: Option<u64>,
     /// Print it as JSON
     #[arg(long)]
     json: bool,
@@ -1195,9 +1195,8 @@ fn make_bundle(p: &Project, a: BundleArgs, tools: &Tools) -> Result<u8, String> 
 fn recheck(a: RecheckArgs, tools: &Tools) -> Result<u8, String> {
     leave_on_interrupt();
     let spec = a.spec.as_ref().map(|d| read_tree(d, true)).transpose()?;
-    let expect = Expect { task_hash: a.task_hash.clone(), spec };
-    let room = Room { time: a.time, memory_mb: a.memory_mb };
-    let r = bundle::recheck(&a.bundle, &tools.backends, &expect, room)?;
+    let expect = Expect { task_hash: a.task_hash.clone(), spec, memory_mb: a.memory_mb };
+    let r = bundle::recheck(&a.bundle, &tools.backends, &expect, a.time)?;
     let code = match (r.proved, r.expected) {
         (false, _) => NO,
         (true, false) => PERSON,
