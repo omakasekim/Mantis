@@ -14,7 +14,7 @@ use mantis_lemmas::Store;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::cli::Tools;
+use crate::cli::{Spot, Tools};
 use crate::project::{Pinned, Project};
 use crate::prove::State;
 use crate::report::{Report, short_evidence};
@@ -124,14 +124,15 @@ pub fn tools(goals: bool) -> Value {
         all.push(json!({
             "name": "check_tactic",
             "title": "Try a tactic",
-            "description": "Tries a tactic at a line of a proof and says which goals are left. This is for finding a proof; only \
-                            verify_file decides.",
+            "description": "Tries a tactic in the place of a `sorry` and says which goals are left. Give `line`, or `hole` for the \
+                            n-th `sorry`. This is for finding a proof; only verify_file decides.",
             "inputSchema": object(json!({
                 "files": files,
                 "folder": folder,
                 "line": line,
+                "hole": {"type": "integer", "minimum": 1, "description": "Which `sorry`, counted from 1."},
                 "tactic": {"type": "string", "minLength": 1, "maxLength": 20000}
-            }), &["line", "tactic"]),
+            }), &["tactic"]),
             "annotations": read
         }));
     }
@@ -203,7 +204,8 @@ struct Goal {
 struct Tactic {
     files: Option<Files>,
     folder: Option<String>,
-    line: u32,
+    line: Option<u32>,
+    hole: Option<u32>,
     tactic: String,
 }
 
@@ -337,13 +339,18 @@ impl Server {
             "get_goal_state" | "check_tactic" => {
                 let (files, folder, line, tactic) = if name == "check_tactic" {
                     let a: Tactic = parse(args)?;
-                    (a.files, a.folder, Some(a.line), Some(a.tactic))
+                    let at = match (a.line, a.hole) {
+                        (Some(l), None) => Spot::Line(l),
+                        (None, Some(h)) => Spot::Hole(h),
+                        _ => return Err("wrong arguments: give either `line` or `hole`".into()),
+                    };
+                    (a.files, a.folder, a.line.or(a.hole), Some((at, a.tactic)))
                 } else {
                     let a: Goal = parse(args)?;
                     (a.files, a.folder, a.line, None)
                 };
                 if line == Some(0) {
-                    return Err("wrong arguments: lines are counted from 1".into());
+                    return Err("wrong arguments: lines and holes are counted from 1".into());
                 }
                 let (p, pinned, c) = self.ready(files, folder)?;
                 let goals = self.tools.goals.iter().find(|g| g.backends().contains(&pinned.task.backend.as_str()));
@@ -359,9 +366,9 @@ impl Server {
                 };
                 let _turn = self.turns.lock().unwrap_or_else(|p| p.into_inner());
                 with_limits(&p, |l| match &tactic {
-                    Some(t) => goals.check_tactic(&pinned.task, &c, line.unwrap_or(1), t, l),
-                    None => goals.goal_state(&pinned.task, &c, line, l),
-                })
+                    Some((at, t)) => goals.check_tactic(&pinned.task, &c, *at, t, l),
+                    None => goals.goal_state(&pinned.task, &c, line, l).map(Ok),
+                })?
             }
             _ => Err(format!("there is no tool {name:?}")),
         }

@@ -62,7 +62,7 @@ fn forgeries_are_found() {
     let (p, good) = made();
     let hash = p.hash();
     type Change = fn(&Path);
-    let forgeries: [(&str, Change); 12] = [
+    let forgeries: [(&str, Change); 9] = [
         ("is not the file the manifest names", |b| std::fs::write(b.join("candidate/f.toy"), "f = x").unwrap()),
         ("the checker rejects the candidate", |b| {
             let c = mantis_core::hash_files(&[("f.toy".to_string(), "f = x".to_string())].into());
@@ -78,15 +78,6 @@ fn forgeries_are_found() {
         }),
         ("is not in the manifest", |b| std::fs::write(b.join("spec/more.toy"), "").unwrap()),
         ("report.html is missing", |b| std::fs::remove_file(b.join("report.html")).unwrap()),
-        ("keeps silent about assumptions", |b| {
-            forge(b, "report.md", "x", |m| m["assumptions"] = serde_json::json!([]))
-        }),
-        ("claims obligations that this check does not find", |b| {
-            forge(b, "report.md", "x", |m| m["obligations"].as_array_mut().unwrap().push("it is fast".into()));
-        }),
-        ("keeps silent about obligations", |b| {
-            forge(b, "report.md", "x", |m| m["obligations"] = serde_json::json!([]))
-        }),
         ("places without a proof", |b| forge(b, "report.md", "x", |m| m["unproved"] = serde_json::json!(["x"]))),
     ];
     for (i, (says, change)) in forgeries.iter().enumerate() {
@@ -96,6 +87,19 @@ fn forgeries_are_found() {
         let o = recheck(&b, &["--task-hash", &hash]).says(says).is(1);
         assert!(!o.out.contains("Confirmed"), "{i}: {}", o.out);
     }
+}
+
+#[test]
+fn a_manifest_that_counts_otherwise_is_mentioned() {
+    let (p, b) = made();
+    forge(&b, "report.md", "x", |m| {
+        m["assumptions"] = serde_json::json!([]);
+        m["obligations"][0] = "it is fast".into();
+    });
+    let o = recheck(&b, &["--task-hash", &p.hash()]).is(0);
+    let o = o.says("has assumptions that the bundle does not name").says("does not have: it is fast");
+    // The result shows what was found, not what was claimed.
+    assert!(o.out.contains("proved   ensures result") && !o.out.contains("proved   it is fast"));
 }
 
 #[test]

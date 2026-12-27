@@ -195,7 +195,7 @@ fn a_run_needs_an_approved_specification_and_an_agent() {
     p.config(&agent(&["right"], ""));
     std::fs::write(p.path("p/spec/spec.toy"), SPEC.replace("256", "255")).unwrap();
     p.run(&["prove"]).is(2).says("not the one that was approved");
-    p.config(&"[[agent]]\ncommand = [\"no-such-program\"]\n[limits]\npause = \"1ms\"\n".to_string());
+    p.config("[[agent]]\ncommand = [\"no-such-program\"]\n[limits]\npause = \"1ms\"\n");
     p.approve();
     p.run(&["prove"]).is(1).says("is not there");
 }

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use mantis_core::{Backend, Candidate, Limits, Proof, Task, Trusted, Verdict, hash_files, sha256};
 use serde::{Deserialize, Serialize};
@@ -192,7 +193,7 @@ pub struct Expect {
 
 /// Checks a bundle. The manifest is only compared with what is found, and never the reason for anything.
 /// `Err`: it could not be checked.
-pub fn recheck(from: &Path, backends: &[Box<dyn Backend>], expect: &Expect, room: Room) -> Result<Recheck, String> {
+pub fn recheck(from: &Path, backends: &[Arc<dyn Backend>], expect: &Expect, room: Room) -> Result<Recheck, String> {
     // Links and odd names are refused here, before anything is looked at.
     let mut files = read_tree(from, false)?;
     let text = files.remove(MANIFEST).ok_or_else(|| format!("{} has no {MANIFEST}", from.display()))?;
@@ -288,20 +289,29 @@ pub fn recheck(from: &Path, backends: &[Box<dyn Backend>], expect: &Expect, room
         }
         Verdict::Forbidden { what } => problems.push(format!("the candidate tries what is forbidden: {what}")),
         Verdict::Proved(p) => {
-            let mut compare = |what: &str, claimed: &[String], found: &[String]| {
-                let missing: Vec<&str> = found.iter().filter(|x| !claimed.contains(x)).map(String::as_str).collect();
-                let more: Vec<&str> = claimed.iter().filter(|x| !found.contains(x)).map(String::as_str).collect();
-                if !missing.is_empty() {
-                    problems.push(format!("the manifest keeps silent about {what}: {}", missing.join("; ")));
-                }
-                if !more.is_empty() {
-                    problems
-                        .push(format!("the manifest claims {what} that this check does not find: {}", more.join("; ")));
-                }
+            let other = |here: &[String], there: &[String]| -> Vec<String> {
+                here.iter().filter(|x| !there.contains(x)).cloned().collect()
             };
-            compare("axioms", &m.axioms, &p.axioms);
-            compare("assumptions", &m.assumptions, &p.assumptions);
-            compare("obligations", &m.obligations, &names(&p));
+            let silent = other(&p.axioms, &m.axioms);
+            if !silent.is_empty() {
+                problems.push(format!("the manifest keeps silent about axioms: {}", silent.join("; ")));
+            }
+            // Another version of a checker, or another system, may count and exclude other things. What holds
+            // is what was found here, and that is what is shown.
+            for (what, here, there) in [
+                ("axioms", &p.axioms, &m.axioms),
+                ("obligations", &names(&p), &m.obligations),
+                ("assumptions", &p.assumptions, &m.assumptions),
+            ] {
+                let more = other(there, here);
+                if !more.is_empty() {
+                    notes.push(format!("the bundle names {what} that this check does not have: {}", more.join("; ")));
+                }
+                let less = other(here, there);
+                if !less.is_empty() && what != "axioms" {
+                    notes.push(format!("this check has {what} that the bundle does not name: {}", less.join("; ")));
+                }
+            }
             for t in &p.trusted {
                 let was = m.trusted.iter().find(|x| x.what == t.what);
                 if was != Some(t) {

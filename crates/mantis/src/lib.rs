@@ -4,6 +4,7 @@
 //! agents, the bundle and its recheck, reports, and the MCP server. docs/ARCHITECTURE.md has the overview.
 
 pub mod answer;
+pub mod backends;
 pub mod bundle;
 pub mod cli;
 pub mod doctor;

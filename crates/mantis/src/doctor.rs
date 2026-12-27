@@ -1,11 +1,12 @@
 //! `mantis doctor`: what is here, what is missing, and how to get it.
 
+use std::sync::Arc;
+
 use mantis_core::Backend;
 use serde::Serialize;
 
 use crate::guard;
 use crate::project::{CONFIG, Project, home};
-use crate::util::line;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,7 +26,7 @@ pub struct Finding {
 
 /// Looks at everything. With a project, what that project needs has to be there; without one, at least one
 /// backend.
-pub fn look(backends: &[Box<dyn Backend>], project: Option<&Result<Project, String>>) -> Vec<Finding> {
+pub fn look(backends: &[Arc<dyn Backend>], project: Option<&Result<Project, String>>) -> Vec<Finding> {
     let mut out = Vec::new();
     let mut add = |state, what: &str, detail: String| out.push(Finding { state, what: what.into(), detail });
     let opened = project.and_then(|p| p.as_ref().ok());
@@ -35,8 +36,7 @@ pub fn look(backends: &[Box<dyn Backend>], project: Option<&Result<Project, Stri
     for (name, a) in &found {
         match a {
             Ok(t) => {
-                let t: Vec<String> = t.iter().map(|t| format!("{} {}", t.what, line(&t.version, 80))).collect();
-                add(State::Ok, &format!("backend {name}"), t.join(", "));
+                add(State::Ok, &format!("backend {name}"), crate::cli::trusted_lines(t).join("\n"));
             }
             Err(f) => {
                 let must = needed.map_or(!any, |n| n == *name);

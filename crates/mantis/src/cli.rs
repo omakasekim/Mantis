@@ -37,19 +37,29 @@ const INTERRUPTED: u8 = 130;
 pub trait Goals: Send + Sync {
     fn backends(&self) -> &'static [&'static str];
     fn goal_state(&self, task: &Task, c: &Candidate, line: Option<u32>, limits: &Limits) -> Result<Value, Failure>;
+    /// The inner error is for whoever wrote the tactic.
     fn check_tactic(
         &self,
         task: &Task,
         c: &Candidate,
-        line: u32,
+        at: Spot,
         tactic: &str,
         limits: &Limits,
-    ) -> Result<Value, Failure>;
+    ) -> Result<Result<Value, String>, Failure>;
+}
+
+/// Where a tactic is to be tried.
+#[derive(Clone, Copy, Debug)]
+pub enum Spot {
+    /// The first open place in this line.
+    Line(u32),
+    /// The n-th open place, counted from 1.
+    Hole(u32),
 }
 
 pub struct Tools {
-    pub backends: Vec<Box<dyn Backend>>,
-    pub goals: Vec<Box<dyn Goals>>,
+    pub backends: Vec<Arc<dyn Backend>>,
+    pub goals: Vec<Arc<dyn Goals>>,
 }
 
 impl Tools {
@@ -472,21 +482,20 @@ fn make(here: &Path, a: InitArgs, tools: &Tools) -> Result<u8, String> {
     match example {
         Some(e) => {
             let wrong = e.folders.keys().find(|f| f.starts_with("wrong"));
-            out(&format!(
-                "Made {shown} from the example {}/{}. {}\n\nNext:\n  cd {shown}\n  mantis spec show       read what is to be \
-                 proved\n  mantis spec approve    fix it\n",
-                e.backend, e.name, e.about
-            ));
+            out(&format!("Made {shown} from the example {}/{}. {}\n\nNext:\n", e.backend, e.name, e.about));
+            let step = |c: &str, why: &str| out(&(format!("  {c:<36} {why}").trim_end().to_string() + "\n"));
+            step(&format!("cd {shown}"), "");
+            step("mantis spec show", "read what is to be proved");
+            step("mantis spec approve", "fix it");
             if e.folders.contains_key("good") {
-                out("  mantis check           have the candidate in the folder candidate checked\n");
+                step("mantis check", "have the candidate in the folder `candidate` checked");
             }
             if let Some(w) = wrong {
-                out(&format!("  mantis check {w}    and one that must fail\n"));
+                step(&format!("mantis check {w}"), "and one that must fail");
             }
-            out(
-                "  mantis bundle --candidate candidate\n\nTo let agents do the work, name one in mantis.toml and run `mantis \
-                 prove`.\n",
-            );
+            step("mantis bundle --candidate candidate", "pack the proof for somebody else");
+            out("\nTo let agents do the work, name one in mantis.toml and run `mantis \
+                 prove`.\n");
         }
         None => out(&format!(
             "Made {shown}.\n\nNext:\n  cd {shown}\n  mantis spec guide      how a specification for {backend} is written\n  \
@@ -716,6 +725,18 @@ fn candidate_at(p: &Project, folder: &Path) -> Result<Candidate, String> {
     Ok(Candidate { files: read_tree(&there, true)? })
 }
 
+/// What is trusted, one line for each version: many files come from one toolchain.
+pub fn trusted_lines(all: &[mantis_core::Trusted]) -> Vec<String> {
+    let mut by: Vec<(&str, Vec<&str>)> = Vec::new();
+    for t in all {
+        match by.iter_mut().find(|b| b.0 == t.version) {
+            Some(b) => b.1.push(&t.what),
+            None => by.push((&t.version, vec![&t.what])),
+        }
+    }
+    by.iter().map(|(v, w)| line(&format!("{} [{v}]", w.join("; ")), 1000)).collect()
+}
+
 fn show_verdict(l: &Look, pinned: &Pinned, v: &Verdict) -> u8 {
     let list = |o: &[mantis_core::Obligation]| {
         for i in items(o) {
@@ -737,8 +758,8 @@ fn show_verdict(l: &Look, pinned: &Pinned, v: &Verdict) -> u8 {
             out(&format!("Task {}\n\nThe claim leaves out:\n", pinned.hash()));
             p.assumptions.iter().for_each(|a| out(&format!("- {}\n", line(a, 2000))));
             let axioms = if p.axioms.is_empty() { "none".into() } else { line(&p.axioms.join(", "), 1000) };
-            let trusted: Vec<String> = p.trusted.iter().map(|t| format!("{} {}", t.what, t.version)).collect();
-            out(&format!("Axioms: {axioms}\nTrusted: {}\n", line(&trusted.join("; "), 1000)));
+            out(&format!("Axioms: {axioms}\nTrusted:\n"));
+            trusted_lines(&p.trusted).iter().for_each(|t| out(&format!("- {t}\n")));
             YES
         }
         Verdict::Rejected { obligations, feedback } => {

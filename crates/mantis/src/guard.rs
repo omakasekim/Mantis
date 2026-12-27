@@ -7,10 +7,11 @@ use std::path::Path;
 
 /// How the project is protected on this system, or why it is not.
 pub fn kind() -> Result<&'static str, String> {
-    if cfg!(target_os = "macos") {
-        return Ok("sandbox-exec");
+    match mantis_run::containment() {
+        mantis_run::Containment::Seatbelt => Ok("sandbox-exec"),
+        mantis_run::Containment::Bubblewrap => Ok("bwrap"),
+        mantis_run::Containment::None(why) => Err(why.clone()),
     }
-    if on_path("bwrap") { Ok("bwrap") } else { Err("bubblewrap (bwrap) is not installed".into()) }
 }
 
 pub fn on_path(program: &str) -> bool {
