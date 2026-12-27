@@ -123,7 +123,7 @@ fn a_project_for_code_that_is_there() {
     assert!(o.err.contains("with nothing beside it"), "{}", o.err);
     run(&["-C", "p", "fuzz"]).is(0);
     run(&["-C", "p", "check", "nowhere"]).is(2).says("there is no folder nowhere");
-    run(&["-C", "p", "bundle", "--candidate", "candidate", "-o", "b"]).is(0);
+    run(&["-C", "p", "bundle", "-o", "b"]).is(0);
     let b = p.join("b");
     let b = if b.exists() { b } else { d.path().join("b") };
     assert!(std::fs::read_to_string(b.join("README.md")).unwrap().contains("the code in `spec/code.toy` does what"));

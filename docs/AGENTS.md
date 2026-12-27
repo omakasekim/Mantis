@@ -51,7 +51,7 @@ task and the form of the answer are always complete.
 
 1. The task: the approved specification, the rules of the backend, the notes and the hints.
 2. What is wrong with the last answer: the open obligations, a counterexample with its values, the error or goal of the
-   checker, and who is probably at fault.
+   checker, and who is probably at fault. If the code is given, the first prompt has here what is open without an answer.
 3. The last candidate, complete.
 4. One line for each earlier attempt.
 5. Lemmas and idioms from earlier proofs that fit the open goal.

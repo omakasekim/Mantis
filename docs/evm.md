@@ -15,7 +15,7 @@ This page says what is claimed, why it should be believed, and where it ends.
 | `code.easm` | the candidate as assembly, with invariants at its loops |
 | `code.hex` and `code.inv` | or as bytecode, with the invariants by position |
 
-With given bytecode a candidate consists of `code.inv` only. z3 is taken from `MANTIS_Z3` or else from `PATH`. Up to
+With given bytecode a candidate consists of `code.inv` only, and code without loops needs none. z3 is taken from `MANTIS_Z3` or else from `PATH`. Up to
 four questions are asked at the same time; together they stay within the memory limit.
 `mantis spec guide` prints how to write a specification; an agent gets a text on how to write code and proofs.
 Examples, right ones and wrong ones, are in `examples/evm`.

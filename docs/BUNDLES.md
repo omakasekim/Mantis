@@ -7,7 +7,7 @@ while the bundle is made; there is no bundle without a proof.
 | File | What it is |
 | --- | --- |
 | `spec/` | The specification, as it was approved |
-| `candidate/` | The code and its proof |
+| `candidate/` | The code and its proof. If the code is given, it is in `spec/`, and here is what the proof needs beside it, if anything |
 | `evidence/` | What the checker was given and said, in the checker's own language |
 | `manifest.json` | The audit: hashes, obligations, axioms, assumptions, trusted programs with versions and hashes |
 | `report.md`, `report.html` | The result for people |

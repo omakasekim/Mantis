@@ -128,7 +128,7 @@ fn code_that_is_given_stays_and_nobody_is_asked_in_vain() {
     let p = with(wrong, &["crash", "stall"]);
     p.run(&["prove"]).is(3).says("the code that is given does not do what the specification says").says("x = ");
     assert_eq!((attempts(&p), p.report()["run"]["alarms"][0]["kind"].clone()), (0, "given_code".into()));
-    p.run(&["bundle"]).is(2).says("no run has a proof");
+    p.run(&["bundle"]).is(1).says("only what is proved can be packed");
     // An agent that says so is not asked for another implementation. With code of its own it is.
     let p = with(hard, &["blame-code"]);
     p.run(&["prove"]).is(3).says("says that the code that is given is wrong: it does not wrap around");

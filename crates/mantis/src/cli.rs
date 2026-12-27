@@ -980,9 +980,13 @@ fn event_line(l: &Look, s: &State, e: &Event) -> Option<String> {
         Event::AgentFailed { branch, .. } | Event::Unusable { branch, .. } => {
             format!("[{}] {}", line(&name(branch), 40), line(&last(branch), 400))
         }
-        Event::Checked { attempt: 0, proved, .. } => {
+        Event::Checked { attempt: 0, proved, given_is_wrong, .. } => {
             let text = "The code was checked with nothing beside it: ".to_string();
-            if *proved { l.good(&(text + "proved")) } else { l.soft(&(text + "not proved that way")) }
+            match (proved, given_is_wrong) {
+                (true, _) => l.good(&(text + "proved")),
+                (_, true) => l.bad(&(text + "it breaks the specification")),
+                _ => l.soft(&(text + "not proved that way")),
+            }
         }
         Event::Checked { branch, proved, forbidden, .. } => {
             let text = format!("[{}] {}", line(&name(branch), 40), line(&last(branch), 400));
@@ -1205,6 +1209,10 @@ fn make_bundle(p: &Project, a: BundleArgs, tools: &Tools) -> Result<u8, String> 
                     run = Some((id, s, blobs));
                     break;
                 }
+            }
+            // Code that is given may need no run and no candidate.
+            if found.is_none() && a.run.is_none() && given.is_some() && !p.root.join(CANDIDATE).exists() {
+                found = Some(candidate_at(p, Path::new(CANDIDATE), given)?);
             }
             found.ok_or(
                 "no run has a proof for the task as it is approved now. `mantis prove` looks for one, and `--candidate DIR` \
