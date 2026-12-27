@@ -41,6 +41,8 @@ About the translation:
 - A `while` loop becomes `f_loop`, defined with `loop`, and `f_loop.body`. Use `loop.spec_decr_nat` with a number that
   gets smaller and an invariant. A recursive function in Rust is often easier: prove its theorem by induction, or with
   `termination_by` and `decreasing_by scalar_tac`.
+- The lemmas about `BitVec` speak of `0#w` and `1#w`. `rw [BitVec.zero_and]` does not find them in a goal that says `0 &&& x`:
+  use `simp`, or `rw [BitVec.ofNat_eq_ofNat, BitVec.zero_and]`.
 - If Lean refuses something, the answer shows the program as Lean sees it.
 
 Rules:

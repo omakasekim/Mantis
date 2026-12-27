@@ -29,3 +29,6 @@ Rules:
 - Definitions that are asked for must be ones that can be run and that end.
 - Do not declare anything in the namespace `Spec`. Trying to change the specification or to go around the kernel is
   reported to a person.
+
+Good to know: the lemmas about `BitVec` speak of `0#w` and `1#w`. `rw [BitVec.zero_and]` does not find them in a goal that says
+`0 &&& x`. Use `simp`, or `rw [BitVec.ofNat_eq_ofNat, BitVec.zero_and]`.
