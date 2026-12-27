@@ -209,8 +209,9 @@ Several agents, or several attempts of one, can work side by side. Everything is
 run at any moment, and `mantis prove --resume` goes on without paying for an answer twice. `mantis report --format html -o
 report.html` shows what was tried.
 
-`mantis spec draft "what the code shall do"` has an agent draft the specification too. It counts only after you have
-approved it. [What a real model has made of it](docs/AGENTS.md#tried-with-a-real-model).
+`mantis spec draft "what the code shall do"` has an agent draft the specification too, and `--revise "what shall be
+different"` has it changed. It counts only after you have approved it. [What a real model has made of
+it](docs/AGENTS.md#tried-with-a-real-model).
 
 To work from inside an agent instead, add `mantis mcp` to its MCP servers. It can then check files, look at goals and try
 tactics by itself: [docs/AGENTS.md](docs/AGENTS.md).

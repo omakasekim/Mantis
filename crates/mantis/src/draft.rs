@@ -7,7 +7,7 @@ use mantis_core::{Backend, Candidate, Limits, Task};
 
 use crate::answer;
 use crate::project::{Format, Project};
-use crate::prompt;
+use crate::prompt::{self, Sources};
 use crate::prove::call;
 use crate::util::{Files, line};
 use crate::verify;
@@ -43,8 +43,7 @@ pub fn draft(
     project: &Project,
     backend: &dyn Backend,
     wish: &str,
-    sources: &Files,
-    given: Option<(&str, String)>,
+    from: &Sources,
     stop: &AtomicBool,
     warn: &(dyn Fn(&str) + Sync),
 ) -> Result<Draft, String> {
@@ -54,10 +53,10 @@ pub fn draft(
     }
     let l = &project.config.limits;
     let t = &project.config.task;
+    let given = &from.given;
     let mut last: Option<(Files, String)> = None;
     for n in 1..=TRIES {
-        let text =
-            prompt::draft(backend, &t.name, wish, sources, given.as_ref(), last.as_ref().map(|(f, w)| (f, w.as_str())));
+        let text = prompt::draft(backend, &t.name, wish, from, last.as_ref().map(|(f, w)| (f, w.as_str())));
         let task =
             |spec: Files| Task { name: t.name.clone(), backend: t.backend.clone(), spec, notes: t.notes.clone() };
         let text = prompt::wrap(agent.format, "draft", &task(Files::new()), 0, n, text);

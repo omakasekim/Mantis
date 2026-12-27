@@ -16,6 +16,7 @@ use crate::doctor::{self, State as Found};
 use crate::judge::{first_refuted, judge};
 use crate::log::{Blobs, EVENTS, Event, Log, Outcome, read_events};
 use crate::project::{Approval, CANDIDATE, CONFIG, Pinned, Project, home, parse_duration};
+use crate::prompt::Sources;
 use crate::prove::{Finish, Run, State, new_id};
 use crate::report::{Report, items, short_evidence};
 use crate::util::{Files, bytecode, clean, iso, line, now_ms, read_text, read_tree, write_atomic, write_tree};
@@ -186,6 +187,9 @@ enum SpecCommand {
         /// Existing sources that the agent should see
         #[arg(long = "from", value_name = "FILE")]
         sources: Vec<PathBuf>,
+        /// The wish says what shall be different in the last draft, or in the specification if there is no draft
+        #[arg(long)]
+        revise: bool,
     },
     /// Take the draft over into the specification; it still has to be approved
     Accept,
@@ -671,7 +675,7 @@ fn spec(here: &Path, c: SpecCommand, tools: &Tools) -> Result<u8, String> {
             }
         }
         SpecCommand::Approve { hash, by } => approve(tools, &p, hash, by),
-        SpecCommand::Draft { wish, sources } => {
+        SpecCommand::Draft { wish, sources, revise } => {
             let stop = interrupt();
             let wish = match wish.strip_prefix('@') {
                 Some(f) => read_text(Path::new(f), 1024 * 1024)?,
@@ -691,8 +695,19 @@ fn spec(here: &Path, c: SpecCommand, tools: &Tools) -> Result<u8, String> {
                 None => None,
             };
             let kept = given.as_ref().map(|(n, _)| *n);
-            let d = draft::draft(&p, backend, &wish, &files, given, &stop, &warn)?;
             let to = p.state().join("draft");
+            let so_far = if revise {
+                let mut files = read_tree(&if to.exists() { to.clone() } else { p.spec_dir() }, true)?;
+                files.retain(|n, _| Some(n.as_str()) != kept);
+                if files.is_empty() {
+                    return Err("there is no draft and no specification to change".into());
+                }
+                Some(files)
+            } else {
+                None
+            };
+            let from = Sources { so_far, given, others: files };
+            let d = draft::draft(&p, backend, &wish, &from, &stop, &warn)?;
             if to.exists() {
                 std::fs::remove_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
             }
@@ -702,8 +717,9 @@ fn spec(here: &Path, c: SpecCommand, tools: &Tools) -> Result<u8, String> {
             }
             d.warnings.iter().for_each(|w| out(&format!("Warning: {}\n", clean(w))));
             out(&format!(
-                "This is a draft, in {}. Read it. Does it say what you want, and all of it? Change it there if not. Then \
-                 `mantis spec accept` puts it into {}, and `mantis spec approve` fixes it.\n",
+                "This is a draft, in {}. Read it. Does it say what you want, and all of it? If not, change it there, or say \
+                 what shall be different: `mantis spec draft --revise \"...\"`. Then `mantis spec accept` puts it into {}, and \
+                 `mantis spec approve` fixes it.\n",
                 to.display(),
                 p.config.task.spec
             ));

@@ -70,6 +70,17 @@ pub struct Situation<'a> {
     pub history: &'a [String],
 }
 
+/// What an agent sees that drafts a specification.
+#[derive(Default)]
+pub struct Sources<'a> {
+    /// A draft or specification that is to be changed.
+    pub so_far: Option<Files>,
+    /// The code, if it is there already: its file in the specification, and its text.
+    pub given: Option<(&'a str, String)>,
+    /// Whatever else a person has named.
+    pub others: Files,
+}
+
 /// A request for agents with `format = "json"` (schemas/request.schema.json).
 #[derive(Serialize)]
 struct Request<'a> {
@@ -251,14 +262,7 @@ pub fn wrap(format: Format, kind: &'static str, task: &Task, branch: usize, atte
 }
 
 /// For an agent that drafts a specification from a description in plain words.
-pub fn draft(
-    backend: &dyn Backend,
-    name: &str,
-    wish: &str,
-    sources: &Files,
-    given: Option<&(&str, String)>,
-    last: Option<(&Files, &str)>,
-) -> String {
+pub fn draft(backend: &dyn Backend, name: &str, wish: &str, from: &Sources, last: Option<(&Files, &str)>) -> String {
     let mut s = format!(
         "You draft a formal specification. Everything you need is in this text. Do not run commands and do not write files: only \
          what you print is read. A person will read it, change it and approve it, and from then on code is \
@@ -271,7 +275,14 @@ pub fn draft(
         wish.trim(),
         backend.spec_guide().trim()
     );
-    if let Some((n, text)) = given {
+    if let Some(files) = &from.so_far {
+        s.push_str(&format!(
+            "\n# The specification so far\n\nThe wish says what shall be different in it. Leave the rest as it is, and send all of \
+             it.\n\n{}",
+            fenced(files)
+        ));
+    }
+    if let Some((n, text)) = &from.given {
         s.push_str(&format!(
             "\n# The code that is there\n\nThe specification is about code that exists and will not be changed. It is {n}, and \
              a part of the specification: do not send it. It may be wrong. Specify what is wanted, for these functions with \
@@ -284,9 +295,9 @@ pub fn draft(
             s.push_str(&fenced(&Files::from([(n.to_string(), clip(text, 60_000).to_string())])));
         }
     }
-    if !sources.is_empty() {
+    if !from.others.is_empty() {
         s.push_str("\n# Existing sources\n\nTheir behaviour may be wrong: specify what is wanted.\n\n");
-        s.push_str(&fenced(sources));
+        s.push_str(&fenced(&from.others));
     }
     if let Some((files, why)) = last {
         s.push_str(&format!("\n# Your last draft\n\n{}\nIt was refused:\n{}\n", fenced(files), clip(why, 16_000)));

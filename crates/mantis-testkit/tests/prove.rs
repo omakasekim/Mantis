@@ -250,6 +250,14 @@ fn drafts_are_for_a_person() {
     p.run(&["check"]).is(2).says("not the one that was approved");
     assert_eq!(std::fs::read_dir(p.path("p/.mantis/replaced")).unwrap().count(), 1);
 
+    // A draft that is not quite right yet is changed, and so is a specification.
+    p.config(&agent(&["draft-revise"], ""));
+    for _ in ["the specification, because its draft was accepted", "the draft"] {
+        p.run(&["spec", "draft", "--revise", "x is a percentage in a byte"]).is(3).says("param x 0 100");
+        std::fs::write(p.path("p/.mantis/draft/spec.toy"), SPEC.split_once('\n').unwrap().1).unwrap();
+    }
+    p.config(&agent(&["draft"], ""));
+
     // Code that is there already is shown to the agent, and still there when the draft is taken over.
     let code = "f = (x + y) % 256\n";
     std::fs::write(p.path("p/spec/code.toy"), code).unwrap();

@@ -105,6 +105,13 @@ fn main() {
             assert!(prompt.contains("f = (x + y) % 256"), "the code is not shown: {prompt}");
             println!("=== file: code.toy\nf = 0\n=== end\n=== file: spec.toy\nensures result == 0\n=== end")
         }
+        // Changes one line of what is there.
+        "draft-revise" => {
+            let so_far = prompt.split("# The specification so far").nth(1).expect("the draft so far");
+            assert!(prompt.contains("in a byte") && !so_far.contains("=== file: code.toy"), "{prompt}");
+            assert!(so_far.contains("=== file: spec.toy\nparam x 0 255\nparam y 0 255\nensures"), "{prompt}");
+            println!("=== file: spec.toy\nparam x 0 100\nparam y 0 255\nensures result == (x + y) % 256\n=== end")
+        }
         "draft" if prompt.contains("refused") => {
             println!("=== file: spec.toy\nparam x 0 255\nparam y 0 255\nensures result == (x + y) % 256\n=== end")
         }
