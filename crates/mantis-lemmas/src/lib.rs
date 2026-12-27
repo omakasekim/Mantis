@@ -137,6 +137,11 @@ impl Store {
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         match tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? {
             0 => {
+                // A project can name the file. What another program has made stays as it is.
+                let tables: i64 = tx.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
+                if tables != 0 {
+                    return Err(Error::Refused("the lemma store: this is a database of another program".into()));
+                }
                 tx.execute_batch(SCHEMA)?;
                 tx.pragma_update(None, "user_version", VERSION)?;
             }
@@ -388,6 +393,16 @@ mod tests {
         assert!(Store::open(&path).err().unwrap().to_string().contains("newer Mantis"));
         std::fs::write(&path, "this is no database, but it is long enough to look at. ".repeat(20)).unwrap();
         assert!(Store::open(&path).is_err());
+    }
+
+    #[test]
+    fn a_database_of_another_program_stays_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("theirs.db");
+        Connection::open(&path).unwrap().execute_batch("CREATE TABLE note (text TEXT)").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(Store::open(&path).err().unwrap().to_string().contains("another program"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]

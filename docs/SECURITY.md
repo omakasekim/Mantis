@@ -49,6 +49,13 @@ specification and ends with 3, because a perfect proof of the wrong claim is the
   Mantis. `protect` only keeps the project read-only for it. A command that brings itself into the background as a new
   session can outlive its time limit. If you do not trust an agent with your account, run Mantis in a container or as another
   user.
+- **A project of somebody else** names programs in its `mantis.toml`: `[[agent]] command` and `[notify] command`, which can
+  also be files of the project. `mantis prove` starts both and `mantis spec draft` starts the agent, as you. Read them first,
+  as you would read a Makefile. No other command starts them. The others start the checkers, the sandbox and programs of the
+  system, and a project cannot say which: they come from `PATH`, from where elan and rustup put them, and from the `MANTIS_*`
+  variables, and a relative path in any of these is not followed. A specification or a proof in Lean can have code in it that
+  runs while it is checked. The sandbox holds it, and where `mantis doctor` finds no sandbox, do not check what you do not
+  trust. An approval that comes with such a project is not yours: read the specification.
 - **The approval is a file.** Whoever can write to the project can also write an approval. It shows what was approved, it
   does not prove who did it. So a run is safe from its agents through `protect` and the comparison after each answer; for
   everything later, compare the hash with one that you have written down elsewhere, or keep the project in git.

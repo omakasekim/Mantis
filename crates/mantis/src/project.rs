@@ -167,6 +167,16 @@ pub fn can_ask(agents: &[AgentConfig]) -> Result<(), String> {
     }
 }
 
+/// A path to a program counts from the project. An agent is started in an empty folder, where it would lead nowhere.
+fn from_the_project(root: &Path, command: &mut [String]) {
+    if let Some(program) = command.first_mut().filter(|p| p.contains('/'))
+        && let Ok(p) = std::path::absolute(root.join(&*program))
+        && let Ok(p) = p.into_os_string().into_string()
+    {
+        *program = p;
+    }
+}
+
 /// `90s`, `10m`, `2h`, `500ms`.
 pub fn parse_duration(s: &str) -> Result<Duration, String> {
     let digits = s.bytes().take_while(u8::is_ascii_digit).count();
@@ -254,17 +264,12 @@ impl Project {
             if a.command.first().is_none_or(String::is_empty) {
                 return wrong(format!("the command of agent {:?} is empty", a.name));
             }
-            // It is started in an empty folder, where a path from here leads nowhere.
-            if a.command[0].contains('/')
-                && let Ok(p) = std::path::absolute(root.join(&a.command[0]))
-                && let Ok(p) = p.into_os_string().into_string()
-            {
-                a.command[0] = p;
-            }
+            from_the_project(root, &mut a.command);
             if a.branches == 0 || a.branches > 16 {
                 return wrong(format!("agent {:?}: branches must be 1 to 16", a.name));
             }
         }
+        from_the_project(root, &mut config.notify.command);
         let l = &config.limits;
         if l.checks == 0 || l.retries == 0 || l.attempts == 0 || l.check_memory_mb < 64 || l.prompt < 4096 {
             return wrong("a value in [limits] is too small to work with".into());

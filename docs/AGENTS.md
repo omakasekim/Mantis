@@ -28,7 +28,9 @@ The prompt comes
 - as an argument, in the place of `{prompt}`. macOS takes up to 768 KiB, Linux 128 KiB;
 - in a file, with its path in the place of `{file}`.
 
-The program is looked for in `PATH`, or, if its name has a `/`, from the folder of the project.
+The program is looked for in `PATH`, or, if its name has a `/`, from the folder of the project. `mantis prove` and
+`mantis spec draft` start it as you, so read `mantis.toml` before you use them in
+[a project of somebody else](SECURITY.md#where-it-ends).
 
 The answer is what the command writes to standard output, with exit status 0. Each call is a new process in an empty
 temporary folder, in which it may write, and it ends when Mantis ends, however that happens. It has the environment of

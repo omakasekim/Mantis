@@ -27,7 +27,7 @@ Put the first three into git. `mantis` finds the project from any folder in it.
 | `[limits] check_memory_mb` | For all programs of a check together (4096, for `aeneas` 8192) |
 | `[limits] checks` | Checks at the same time (1) |
 | `[limits] retries`, `attempts`, `tokens`, `prompt`, `answer`, `pause` | See [AGENTS.md](AGENTS.md#when-a-run-stops) |
-| `[notify] command` | Started when a person is needed; `{message}` is the reason |
+| `[notify] command` | Started by `mantis prove` when a person is needed; `{message}` is the reason |
 | `[lemmas] off`, `store` | No store, or another place for it |
 
 Whatever is approved has one hash. Any change to it, even of a space, needs a new approval.

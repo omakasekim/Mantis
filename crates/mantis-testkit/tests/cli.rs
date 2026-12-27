@@ -67,6 +67,54 @@ fn approving_at_a_terminal() {
     p.run(&["check"]).is(2).says("no folder");
 }
 
+/// A project can come from anybody. To read it and to check it starts nothing that it names.
+#[test]
+fn only_prove_and_draft_start_what_a_project_names() {
+    let p = Project::new(&agent(&["right"], ""));
+    p.run(&["prove"]).is(0);
+    p.candidate("cheat", "f = 0\naxiom 1 == 2");
+    let marker = p.path("marker");
+    let script = p.path("p/theirs.sh");
+    std::fs::write(&script, format!("#!/bin/sh\necho \"$1\" >>'{}'\n", marker.display())).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let notify = "[notify]\ncommand = [\"./theirs.sh\", \"notify\"]\n";
+    let theirs = "[[agent]]\nname = \"theirs\"\ncommand = [\"./theirs.sh\", \"agent\"]\nprotect = false\n";
+    p.config(&format!("{theirs}{notify}"));
+    let hash = p.hash();
+    for (args, code) in [
+        (&["doctor"][..], 0),
+        (&["spec", "show"], 0),
+        (&["spec", "guide"], 0),
+        (&["spec", "check"], 0),
+        (&["spec", "approve", "--hash", &hash], 0),
+        (&["check"], 0),
+        // Here `mantis prove` would call a person.
+        (&["check", "cheat"], 3),
+        (&["fuzz"], 0),
+        (&["runs"], 0),
+        (&["report"], 0),
+        (&["bundle", "-o", "b"], 0),
+        (&["bundle", "--candidate", "cheat", "-o", "c"], 3),
+        (&["recheck", "--task-hash", &hash, "b"], 0),
+        (&["lemmas", "list"], 0),
+        (&["mcp"], 0),
+    ] {
+        p.run(args).is(code);
+        assert!(!marker.exists(), "{args:?} has started it");
+    }
+    // The two that do.
+    let started = |args: &[&str], what: &str| {
+        p.run(args);
+        let said = std::fs::read_to_string(&marker).unwrap_or_default();
+        assert!(said.lines().all(|l| l == what) && !said.is_empty(), "{args:?}: {said:?}");
+        std::fs::remove_file(&marker).unwrap();
+    };
+    started(&["spec", "draft", "add two bytes"], "agent");
+    started(&["prove"], "agent");
+    p.config(&format!("{}{notify}", agent(&["axiom"], "")));
+    started(&["prove", "--new"], "notify");
+}
+
 /// The programs that keep an agent from the project and end it, if the search path leads into the project.
 #[test]
 fn what_looks_after_an_agent_does_not_come_from_the_project() {
