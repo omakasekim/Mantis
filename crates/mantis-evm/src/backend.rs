@@ -409,6 +409,10 @@ impl Backend for Evm {
         Ok(trusted(s.identify()?))
     }
 
+    fn given_code(&self) -> Option<&'static str> {
+        Some(HEX)
+    }
+
     fn check_spec(&self, task: &Task, limits: &Limits) -> Result<Result<Vec<String>, String>, Failure> {
         let read = match read_spec(task) {
             Ok(r) => r,

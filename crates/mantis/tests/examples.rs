@@ -78,6 +78,24 @@ fn all_of(backend: &str) {
     }
 }
 
+/// Code that is there already: the way in that README shows, with the bytecode of an example.
+#[test]
+fn a_project_for_given_bytecode() {
+    let Some(e) = ready("evm").into_iter().find(|e| e.name == "deployed") else { return };
+    let d = tempfile::tempdir().unwrap();
+    let (home, p) = (d.path().join("home"), d.path().join("p"));
+    std::fs::write(d.path().join("Fib.bin-runtime"), format!("0x{}", e.folders["spec"]["code.hex"].trim())).unwrap();
+    let o = mantis(d.path(), &home, &["init", "p", "--code", "Fib.bin-runtime"]);
+    assert_eq!(o.code, Some(0), "{}", o.text);
+    std::fs::write(p.join("spec/fib.evmspec"), &e.folders["spec"]["fib.evmspec"]).unwrap();
+    std::fs::create_dir(p.join("candidate")).unwrap();
+    std::fs::write(p.join("candidate/code.inv"), &e.folders["good"]["code.inv"]).unwrap();
+    let hash = mantis(&p, &home, &["spec", "hash"]).text;
+    assert_eq!(mantis(&p, &home, &["spec", "approve", "--hash", hash.trim()]).code, Some(0));
+    let o = mantis(&p, &home, &["check"]);
+    assert_eq!(o.code, Some(0), "{}", o.text);
+}
+
 /// What the README of a bundle says about checking it without Mantis. The tests of Lean and Aeneas try theirs.
 fn without_mantis(bundle: &Path) {
     let manifest: Value =
