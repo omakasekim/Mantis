@@ -608,6 +608,10 @@ impl Facts<'_> {
                         let (yy, vv) = (a.zext(*y, n), a.zext(*v, n));
                         let (pp, qq) = (a.zext(*p, w), a.zext(*q, w));
                         facts.push(a.implies(a.ule(yy, vv), a.ule(pp, qq)));
+                        // Where one factor is larger, the product is by at least the other. A bit wider, so that
+                        // the sum cannot wrap around.
+                        let up = |t: T| a.zext(t, w + 1);
+                        facts.push(a.implies(a.ult(vv, yy), a.ule(a.add(up(*q), up(*x)), up(*p))));
                         // x * (v + d) = x * v + d * x, if v + d did not wrap.
                         if let Some(d) = a.as_u64(a.sub(yy, vv))
                             && d < 1 << 16

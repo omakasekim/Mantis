@@ -542,6 +542,20 @@ mod tests {
         assert!(!proves(&a, &[], fits, Mode::Open));
     }
 
+    /// The check before a product: `x` against the largest number divided by `y`, in both directions.
+    #[test]
+    fn a_bound_by_division_is_understood() {
+        let a = Arena::new();
+        let (x, y) = (a.var("x", Sort::Bv(256)), a.var("y", Sort::Bv(256)));
+        let most = a.bin(Bin::UDiv, a.big(mask(256), 256), y);
+        let (some, fits) = (a.ne(y, a.word(0)), a.fits(a.prod(x, y), 256));
+        assert!(proves(&a, &[some, a.ule(x, most)], fits, Mode::Open));
+        assert!(proves(&a, &[some, a.ult(most, x)], a.not(fits), Mode::Open));
+        // One off, it says nothing.
+        assert!(!proves(&a, &[some, a.ule(most, x)], a.not(fits), Mode::Open));
+        assert!(!proves(&a, &[some, a.ule(x, a.add_n(most, 1))], fits, Mode::Open));
+    }
+
     #[test]
     fn a_quotient_lies_between_two_products() {
         let a = Arena::new();

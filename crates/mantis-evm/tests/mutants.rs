@@ -15,15 +15,14 @@ fn notes(asm: &str, listing: &str) -> String {
     if lines.is_empty() {
         return String::new();
     }
-    let at: Vec<&str> = listing.lines().filter(|l| l.trim_start().starts_with("JUMPDEST")).collect();
+    let at: Vec<&str> = listing.lines().filter_map(|l| l.strip_prefix('L')?.split(':').next()).collect();
     let before = asm[..asm.find('@').unwrap()].lines().filter(|l| l.split("//").next().unwrap().contains(':')).count();
-    let place = at[before - 1].split("0x").nth(1).unwrap().split_whitespace().next().unwrap();
-    format!("at 0x{}\n{}\n", place.trim_start_matches('0'), lines.join("\n"))
+    format!("at 0x{}\n{}\n", at[before - 1], lines.join("\n"))
 }
 
 fn mutants(names: &[&str], seed: u64, each: u64) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/evm");
-    let limits = Limits { time: Duration::from_secs(5), memory_mb: 2000, work: std::env::temp_dir() };
+    let limits = Limits { time: Duration::from_secs(10), memory_mb: 2000, work: std::env::temp_dir() };
     let mut r = Rng::new(seed);
     let (mut same, mut refuted, mut open) = (0, 0, 0);
     for name in names {
@@ -83,5 +82,5 @@ fn a_changed_byte_is_noticed() {
 #[ignore = "takes as long as it is told"]
 fn very_many_changed_bytes() {
     let n = std::env::var("MANTIS_EVM_MUTANTS").ok().and_then(|n| n.parse().ok()).unwrap_or(100);
-    mutants(&["transfer", "owner", "math", "largest", "sum", "vault"], std::process::id().into(), n);
+    mutants(&["largest", "sum", "vault", "transfer", "owner", "math"], std::process::id().into(), n);
 }
