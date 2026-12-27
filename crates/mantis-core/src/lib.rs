@@ -145,7 +145,8 @@ pub trait Backend: Send + Sync {
     fn check(&self, task: &Task, candidate: &Candidate, limits: &Limits) -> Result<Verdict, Failure>;
 
     /// Looks for inputs on which the implementation breaks the specification by running it, `runs` of them.
-    /// `None`: none was found, which proves nothing.
+    /// `None`: none was found, which proves nothing. Where the claims cannot be run, so that not one input was tried,
+    /// it is a `Failure` that says so.
     fn fuzz(
         &self,
         task: &Task,
