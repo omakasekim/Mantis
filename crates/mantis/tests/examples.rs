@@ -81,6 +81,11 @@ fn evm() {
 }
 
 #[test]
+fn verus() {
+    all_of("verus");
+}
+
+#[test]
 fn lean() {
     all_of("lean");
 }

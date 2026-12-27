@@ -6,7 +6,7 @@ you do not have to read.
 
 - **The specification is fixed.** You approve it once, and its hash is part of every result. An agent that sends another one,
   brings in an axiom or looks for a way around the checker does not get a green light. The run stops and calls you.
-- **The checker decides, not a model.** "Proved" means that Lean's kernel or z3 has said so. A timeout or a crash is never a yes. A
+- **The checker decides, not a model.** "Proved" means that Lean's kernel, Verus or z3 has said so. A timeout or a crash is never a yes. A
   wrong attempt goes back to the agent with the open goal, or with an input on which its code fails.
 - **Nobody has to believe you.** A proof is packed with everything that is needed to check it again. Each result names its
   axioms, what it trusts with version and hash, and what the claim leaves out.
@@ -23,9 +23,10 @@ macOS and Linux. No account, no telemetry; nothing goes over the network but wha
 | Backend | The specification | What is proved | Who decides |
 | --- | --- | --- | --- |
 | `evm` | Functions of a contract with pre- and postconditions, events, reverts, invariants, sums over mappings | EVM bytecode: written as assembly with loop invariants, or bytecode that is already deployed | z3; a counterexample is run in revm before you see it |
+| `verus` | A Rust trait with `requires` and `ensures` | Rust code that implements it: no overflow, no panic, every loop ends | Verus and z3 |
 | `lean` | Types and theorems in Lean 4 | Lean definitions with their proofs | Lean's kernel in a fresh process, and nanoda as a second one if it is there |
 
-`mantis spec guide evm` and `mantis spec guide lean` explain how a specification is written.
+`mantis spec guide evm`, `verus` or `lean` explains how a specification is written.
 
 ## Install
 
@@ -44,12 +45,24 @@ git clone https://github.com/omakasekim/Mantis && cd Mantis
 scripts/install.sh
 ```
 
-A checker you need as well: **z3** 4.8 or newer for `evm` (`brew install z3`), or **Lean** 4.33.1 or newer for `lean`
-(from [elan](https://github.com/leanprover/elan)). `mantis doctor` says what is there and how to get the rest:
+A checker you need as well: **z3** 4.8 or newer for `evm` (`brew install z3`), a release of
+[**Verus**](https://github.com/verus-lang/verus/releases) for `verus`, or **Lean** 4.33.1 or newer for `lean` (from
+[elan](https://github.com/leanprover/elan)). `mantis doctor` says what is there and how to get the rest:
 
 ```
 $ mantis doctor
-@DOCTOR@
+mantis 0.1.0
+ok        backend evm        z3 [Z3 version 5.5.0 - 64 bit]
+                             mantis-evm: its reading of the specification, of EVM bytecode, and what it asks z3 [0.1.0]
+ok        backend lean       Lean, its kernel and elaborator and 5 of its files [Lean (version 4.33.1, arm64-apple-darwin24.6.0…
+                             Mantis, the program Gate.lean that gives the kernel what it checks [0.1.0]
+                             nanoda, a second kernel in Rust, asked beside the first [nanoda_bin 0.4.17]
+ok        backend verus      Verus, which turns Rust with its annotations into questions for a solver and 3 of its files [0.202…
+                             the Rust compiler, whose front end Verus uses [1.100.1-aarch64-apple-darwin]
+ok        protection         agents cannot write to the project (sandbox-exec)
+ok        specification      approved, 2c965f1b8f6a74c7
+ok        agent script       /bin/sh is there
+ok        lemmas             none yet; the first proof adds its lemmas
 ```
 
 ## The first proof
@@ -63,15 +76,53 @@ mantis spec show
 With z3 this is a token. Its specification is the part you read:
 
 ```
-@SPEC@
+contract Token
+
+storage mapping(address => uint256) balances at 0
+storage uint256 totalSupply at 1
+
+event Transfer(address indexed from, address indexed to, uint256 amount)
+
+// Taken to hold before every call, and shown to hold after it.
+invariant sum(balances) == totalSupply
+
+function transfer(address to, uint256 amount) returns (bool ok)
+  reverts when callvalue != 0
+  reverts when amount > balances[caller]
+  modifies balances[caller], balances[to]
+  ensures ok
+  ensures to != caller ==> balances[caller] == old(balances[caller]) - amount
+  ensures to != caller ==> balances[to] == old(balances[to]) + amount
+  ensures to == caller ==> balances[to] == old(balances[to])
+  emits Transfer(caller, to, amount)
+
+function balanceOf(address who) returns (uint256 value)
+  reverts when callvalue != 0
+  ensures value == balances[who]
+
+otherwise reverts
 ```
 
-Approve it, and have the code in `candidate` checked. It takes a few seconds.
+Approve it, and have the code in `candidate` checked. It takes a few seconds. (Here and below, `…` stands for what was cut.)
 
 ```
 $ mantis spec approve
 $ mantis check
-@CHECK@
+proved   transfer(address,uint256): ensures 1: ok, on return at pc 0xbe (after transfer)
+proved   transfer(address,uint256): ensures 2: (to != caller) ==> (balances[caller] == (old(balances[caller]) - amount)), on re…
+proved   transfer(address,uint256): ensures 3: (to != caller) ==> (balances[to] == (old(balances[to]) + amount)), on return at…
+proved   transfer(address,uint256): ensures 4: (to == caller) ==> (balances[to] == old(balances[to])), on return at pc 0xbe (af…
+proved   transfer(address,uint256): invariant of the contract: sum(balances) == totalSupply, on return at pc 0xbe (after transf…
+…
+
+Proved: the candidate meets the specification.
+Task 2c965f1b8f6a74c7d61c9f47a2bffd63f2804f70f9a82e59e54a995b65c90ae6
+
+The claim leaves out:
+- The claim is about this bytecode, SHA-256 b64ce761edfacb810aedb5e42c1ff3f8b188243f331b14ed773327a4b6398d01, run under the rul…
+- The call is given enough gas. A run that ends for lack of gas, or at an SSTORE with 2300 gas or less left, changes nothing an…
+…
+Axioms: keccak256.collision_free, keccak256.far_apart
 ```
 
 The example brings candidates that are wrong. One pays people who send tokens to themselves, an error that real tokens have
@@ -79,7 +130,20 @@ had:
 
 ```
 $ mantis check wrong-self-transfer
-@WRONG@
+not shown: transfer(address,uint256): ensures 4: (to == caller) ==> (balances[to] == old(balances[to])), on return at pc 0xbe (…
+  the way there: transfer
+  counterexample, confirmed by a run:
+    to = 0x0000000000000000000000000000000000000000
+    amount = 1
+    caller = 0x0000000000000000000000000000000000000000
+    balances[caller] = 1
+    balances[to] = 1
+    totalSupply = 1
+  run in revm with these values, it succeeded and returned 0x0000000000000000000000000000000000000000000000000000000000000001,…
+…
+Probably wrong is the implementation: the code was run on this input and does what the specification forbids. The specification…
+…
+Not proved.
 ```
 
 ## Let agents do it
@@ -98,7 +162,15 @@ this run the agent was a script that sends the wrong token first and the right o
 
 ```
 $ mantis prove
-@PROVE@
+run 20261227-115445638-4cef for the task 2c965f1b8f6a74c7
+1 branch; protection: the project was read-only for the agents (sandbox-exec)
+[script] 1: asked, about 1525 tokens
+[script] 1: 23 of 25 proved; transfer(address,uint256): ensures 4: (to == caller) ==> (balances[to] == old(balances[to])), on r…
+[script] 2: asked, about 2842 tokens
+[script] 2: proved
+
+Proved: script found it in attempt 2, after 2 attempts and about 5192 tokens.
+The candidate is in /…/token/candidate. `mantis bundle` packs it with its proof.
 ```
 
 Several agents, or several attempts of one, can work side by side. Everything is written down as it happens: you can kill a
@@ -115,7 +187,12 @@ tactics by itself: [docs/AGENTS.md](docs/AGENTS.md).
 
 ```
 $ mantis bundle
-@BUNDLE@
+transfer.mantis: 35 files, 25 obligations proved.
+Whoever gets it checks it with
+  mantis recheck --task-hash 2c965f1b8f6a74c7d61c9f47a2bffd63f2804f70f9a82e59e54a995b65c90ae6 transfer.mantis
+$ mantis recheck --task-hash 2c965f1b8f6a74c7d61c9f47a2bffd63f2804f70f9a82e59e54a995b65c90ae6 transfer.mantis
+…
+Confirmed: the candidate in the bundle meets the specification you expect.
 ```
 
 `recheck` believes nothing in the bundle and has the checker decide anew. Without the hash it shows which specification was

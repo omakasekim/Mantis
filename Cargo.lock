@@ -1523,6 +1523,7 @@ dependencies = [
  "mantis-lean",
  "mantis-lemmas",
  "mantis-run",
+ "mantis-verus",
  "rustix",
  "serde",
  "serde_json",

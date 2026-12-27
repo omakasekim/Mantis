@@ -6,8 +6,8 @@
 #                                       and use it there
 #   scripts/gate.sh --only fmt,stubs    only these parts
 #   scripts/gate.sh --skip tests        all but these; the summary names what was left out
-#   scripts/gate.sh --need lean,evm     these backends must be here and are tested (default: every one that is
-#                                       installed is tested, and the summary counts what was not)
+#   scripts/gate.sh --need all          fail if a checker is missing (default: every one that is installed is
+#                                       tested, and the summary counts what was not). Or names: lean,evm
 #   scripts/gate.sh --out DIR           where the archive goes (default: dist)
 #
 # Parts, in this order:
@@ -85,7 +85,7 @@ trap finish EXIT
 trap 'echo; echo "gate: stopped"; exit 130' INT TERM HUP
 
 # Only what is set here decides what is built and tested.
-for v in $(compgen -v | grep -E '^(MANTIS_(HOME|AGENT|PROJECT|TEST_.*)|CARGO_PROFILE_.*|RUST_TEST_.*)$'); do unset "$v"; done
+for v in $(compgen -v | grep -E '^(MANTIS_(HOME|AGENT|PROJECT|REQUIRE_TOOLS|TEST_.*)|CARGO_PROFILE_.*|RUST_TEST_.*)$'); do unset "$v"; done
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET
 export CARGO_BUILD_JOBS=${GATE_JOBS:-2} CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never GIT_OPTIONAL_LOCKS=0
 export MANTIS_HOME="$WORK/home"
@@ -120,6 +120,10 @@ part_clippy() {
 }
 part_tests() {
     local rc
+    if [ "$need" = all ]; then
+        need=lean,evm,verus
+        export MANTIS_REQUIRE_TOOLS=1
+    fi
     MANTIS_TEST_NEED="$need" nice cargo test --locked --workspace --no-fail-fast -- --show-output \
         --test-threads="${GATE_TEST_THREADS:-2}" && rc=0 || rc=$?
     scan tests "$LOGS/tests.log" "$rc" >"$WORK/tests" && rc=0 || rc=1

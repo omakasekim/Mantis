@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use mantis_core::{Candidate, Failure, Limits, Task};
 use mantis_lean::{At, LeanBackend};
+use mantis_verus::VerusBackend;
 use serde_json::Value;
 
 use crate::cli::{Goals, Spot, Tools};
@@ -11,7 +12,7 @@ use crate::cli::{Goals, Spot, Tools};
 pub fn all() -> Tools {
     // One for the whole process: it prepares its helpers once.
     let lean = Arc::new(LeanBackend::new());
-    Tools { backends: vec![Arc::new(mantis_evm::Evm), lean.clone()], goals: vec![lean] }
+    Tools { backends: vec![Arc::new(mantis_evm::Evm), lean.clone(), Arc::new(VerusBackend::new())], goals: vec![lean] }
 }
 
 impl Goals for LeanBackend {

@@ -59,6 +59,8 @@ fit an open goal. They help an agent and prove nothing: a candidate that uses on
 | `MANTIS_LEAN_PATH` | Folders with compiled libraries, such as Mathlib |
 | `MANTIS_NANODA` | The second kernel, `nanoda_bin`; empty switches it off |
 | `MANTIS_Z3` | The program z3 (default: the first in `PATH`) |
+| `MANTIS_VERUS` | The folder of an unpacked release of Verus (default: that of `verus` in `PATH`) |
+| `MANTIS_VERUS_RUST` | The folder of the Rust toolchain that Verus needs (default: from rustup) |
 | `NO_COLOR` | No colours |
 
 ## Exit status

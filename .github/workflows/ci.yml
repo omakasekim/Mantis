@@ -50,7 +50,7 @@ jobs:
           checkers: "true"
       - run: scripts/gate.sh --only clippy
       # Also after a warning: both answers at once.
-      - run: scripts/gate.sh --only tests --need lean,evm
+      - run: scripts/gate.sh --only tests --need all
         if: ${{ !cancelled() }}
       - name: Keep the logs of a failure
         if: failure()

@@ -202,7 +202,7 @@ RESULT = re.compile(r"test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (
 FAILED = re.compile(r"\btest (.+) \.\.\. FAILED")
 CRASHED = re.compile(r"  process didn't exit successfully: .*(\(.*\))$")
 # What a test prints when a program that it needs is not here.
-SKIPPED = re.compile(r"^\s*(NOT TESTED: .*)")
+SKIPPED = re.compile(r"^\s*(not tested: .*)", re.I)
 
 
 def program(m):

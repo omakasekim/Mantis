@@ -6,7 +6,7 @@ inputs:
     description: Version of Rust. This is the only place that names it.
     default: "1.100.1"
   checkers:
-    description: '"true" also installs Lean, z3 and, on Linux, bubblewrap'
+    description: '"true" also installs Lean, Verus, z3 and, on Linux, bubblewrap'
     default: "false"
 
 runs:
@@ -73,6 +73,26 @@ runs:
         ln -sf "$RUNNER_TEMP/z3/bin/z3" "$HOME/.local/bin/z3"
         echo "$HOME/.local/bin" >>"$GITHUB_PATH"
         "$HOME/.local/bin/z3" --version
+
+    # It verifies with the Rust above.
+    - name: Verus
+      if: inputs.checkers == 'true'
+      shell: bash
+      env:
+        VERUS: 0.2026.12.20.7c69201
+      run: |
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          macOS-ARM64) system=arm64-macos sum=2b4d17369c8e8e19d20455cda8ac057685c0f0735483ea964f99f4c7ba56627c ;;
+          Linux-X64) system=x86-linux sum=eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365 ;;
+          Linux-ARM64) system=arm64-linux sum=56a7e8e065e86b8fb0532f5543c7290061f8c86b0788d15df8b6a8b1f22bb8aa ;;
+          *) echo "no Verus for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+        esac
+        cd "$RUNNER_TEMP"
+        curl -fsSL --retry 3 -o verus.zip \
+          "https://github.com/verus-lang/verus/releases/download/release/$VERUS/verus-$VERUS-$system.zip"
+        echo "$sum  verus.zip" | shasum -a 256 -c -
+        unzip -q verus.zip
+        echo "MANTIS_VERUS=$RUNNER_TEMP/verus-$system" >>"$GITHUB_ENV"
 
     # Ubuntu lets nobody but root make the namespaces that a sandbox needs, unless it is told to.
     - name: bubblewrap

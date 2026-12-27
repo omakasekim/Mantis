@@ -19,11 +19,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 OUT = REPO / "THIRD-PARTY-NOTICES.txt"
-TARGETS = {
-    "aarch64-apple-darwin": ("mantis",),
-    "aarch64-unknown-linux-musl": ("mantis",),
-    "x86_64-unknown-linux-musl": ("mantis",),
-}
+TARGETS = ("aarch64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl")
 NAMES = re.compile(r"^(un)?(licen[cs]e|copying|copyright|notice)", re.I)
 SKIP = {".rs", ".toml", ".py", ".sh", ".html"}
 
@@ -40,29 +36,26 @@ def metadata(target):
 
 
 def shipped():
-    """{(name, version): package} for every third-party crate linked into a shipped program."""
+    """{(name, version): package} for every third-party crate that goes into the shipped program.
+
+    `cargo metadata` also lists crates of features that are off, so `cargo tree` says which ones are used."""
     found = {}
-    for target, roots in TARGETS.items():
-        meta = metadata(target)
-        packages = {p["id"]: p for p in meta["packages"]}
-        nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-        members = set(meta["workspace_members"])
-        todo = [i for i in members if packages[i]["name"] in roots]
-        if len(todo) != len(roots):
-            sys.exit(f"{target}: not every program was found: {roots}")
-        seen = set()
-        while todo:
-            i = todo.pop()
-            if i in seen:
+    for target in TARGETS:
+        packages = {(p["name"], p["version"]): p for p in metadata(target)["packages"]}
+        tree = subprocess.run(
+            ["cargo", "tree", "--locked", "-p", "mantis", "-e", "normal", "--target", target,
+             "--prefix", "none", "--format", "{p}"],
+            cwd=REPO, stdout=subprocess.PIPE, text=True,
+        )
+        if tree.returncode:
+            sys.exit(f"{target}: cargo tree failed (above)")
+        for line in tree.stdout.splitlines():
+            if not line.strip():
                 continue
-            seen.add(i)
-            for dep in nodes[i]["deps"]:
-                kinds = {k["kind"] for k in dep["dep_kinds"]}
-                if None in kinds:
-                    todo.append(dep["pkg"])
-        for i in seen - members:
-            p = packages[i]
-            found[(p["name"], p["version"])] = p
+            name, version = line.split()[:2]
+            p = packages[(name, version.removeprefix("v"))]
+            if p["source"]:
+                found[(p["name"], p["version"])] = p
     return found
 
 
