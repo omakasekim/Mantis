@@ -75,7 +75,8 @@ loop:                                         // i total length
 ```
 
 - `stack[0]` is the top. `memory.word(0x40)` is a word of memory. Everything the specification can name can be used:
-  arguments, storage as it is now, `old(...)` for before the call, and `entry(...)` for when the loop was entered.
+  arguments, storage as it is now, `old(...)` for before the call, and `entry(...)` for when the loop was entered. These
+  two are of one value: `old(m[k])`, not `old(m)[k]`.
 - What the loop does not change is known after it: stack places, storage, and memory at fixed offsets. Of what it does
   change, only the invariant is known. If a loop writes to storage, say which values it has: for example
   `@invariant balances[to] == old(balances[to]) + i`. That only what `modifies` names has changed is added by itself.
