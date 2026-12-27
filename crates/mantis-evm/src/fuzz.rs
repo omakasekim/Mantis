@@ -39,6 +39,9 @@ struct Maker<'x> {
     /// the bit at which it begins.
     said: Vec<T>,
     reads: Vec<(T, Option<u32>)>,
+    /// What was hashed to find the slots of this run. A value that was left under a key the call does not name any more
+    /// counts in a sum over the mapping all the same.
+    hashes: BTreeMap<BigUint, Vec<u8>>,
 }
 
 impl<'x> Maker<'x> {
@@ -69,7 +72,16 @@ impl<'x> Maker<'x> {
         numbers.dedup();
         numbers.truncate(400);
         let reads = reads.into_iter().map(|t| (t, fields.get(&t).copied())).collect();
-        Ok(Maker { r, numbers, addresses, known: vec![], recent: vec![], part, said, reads })
+        let hashes = BTreeMap::new();
+        Ok(Maker { r, numbers, addresses, known: vec![], recent: vec![], part, said, reads, hashes })
+    }
+
+    /// The values of everything for this input.
+    fn model(&self, i: &Input) -> Model {
+        let mut m = self.part.model(i);
+        m.preimages = self.hashes.clone();
+        self.part.note_hashes(&mut m, &self.said);
+        m
     }
 
     fn number(&mut self, bits: u32) -> BigUint {
@@ -221,6 +233,7 @@ impl<'x> Maker<'x> {
     fn input(&mut self) -> Input {
         self.recent.clear();
         self.known.clear();
+        self.hashes.clear();
         let mut i = Input { gas: GAS, ..Input::default() };
         self.variables(&mut i);
         let caller = self.address();
@@ -248,8 +261,10 @@ impl<'x> Maker<'x> {
         for _ in 0..2 {
             for (t, address) in self.reads.clone() {
                 let Node::Select(arr, at) = &*a.node(t) else { continue };
-                let m = part.model(&i);
+                let mut m = part.model(&i);
+                part.note_hashes(&mut m, &[*at]);
                 let Ok(slot) = Eval::new(a, &part.spec.defs, &m).bv(*at) else { continue };
+                self.hashes.extend(m.preimages);
                 let here = *arr == part.pre.storage;
                 if (if here { &i.storage } else { &i.transient }).contains_key(&slot) {
                     continue;
@@ -270,8 +285,7 @@ impl<'x> Maker<'x> {
             wanted.retain(|t| a.as_bool(*t).is_none());
         }
         for _ in 0..4 {
-            let mut m = part.model(&i);
-            part.note_hashes(&mut m, &wanted);
+            let m = self.model(&i);
             let wrong: Vec<T> = {
                 let mut e = Eval::new(a, &part.spec.defs, &m);
                 wanted.iter().copied().filter(|h| e.truth(*h) == Ok(false)).collect()
@@ -348,8 +362,8 @@ impl<'x> Maker<'x> {
     /// Gives `place` the value of `v`, if it is a slot, a field of one, an argument, or a value of the surroundings.
     fn assign(&mut self, place: T, v: T, i: &mut Input) -> bool {
         let a = self.part.a;
-        let mut m = self.part.model(i);
-        self.part.note_hashes(&mut m, &self.said);
+        let m = self.model(i);
+        self.hashes.clone_from(&m.preimages);
         let mut e = Eval::new(a, &self.part.spec.defs, &m);
         let Ok(mut v) = e.bv(v) else { return false };
         let (mut t, mut low, mut n) = (place, 0, a.width(place));
@@ -444,8 +458,7 @@ pub fn calls(part: &Part, most: usize) -> R<Vec<MadeUp>> {
             break;
         }
         let input = maker.input();
-        let mut model = part.model(&input);
-        part.note_hashes(&mut model, &maker.said);
+        let mut model = maker.model(&input);
         model.samples = part.samples([&input.storage, &input.transient], &model);
         let sure = match part.applies(&model) {
             Ok(false) => continue,
@@ -476,9 +489,8 @@ pub fn fuzz_part(part: &Part, code: &[u8], runs: u64, seed: u64, time: Duration)
         if wasted > 20 {
             input.gas = GAS / 30;
         }
-        let mut m = part.model(&input);
-        part.note_hashes(&mut m, &maker.said);
-        let (mut judged, mut out) = part.judge(code, &input, &m.preimages)?;
+        maker.hashes = maker.model(&input).preimages;
+        let (mut judged, mut out) = part.judge(code, &input, &maker.hashes)?;
         wasted += u32::from(out.ending == Ending::OutOfGas);
         // Slots only the code looks at get values too, one after the other as it finds them.
         for _ in 0..2 {
@@ -488,13 +500,15 @@ pub fn fuzz_part(part: &Part, code: &[u8], runs: u64, seed: u64, time: Duration)
                 break;
             }
             let before = input.clone();
+            // The next run may take another way, on which these slots are not looked for.
+            maker.hashes.extend(out.preimages.clone());
             for s in new {
                 let v = maker.number(256);
                 if v.bits() > 0 && maker.r.below(2) == 0 {
                     input.storage.insert(s, v);
                 }
             }
-            let again = part.judge(code, &input, &m.preimages)?;
+            let again = part.judge(code, &input, &maker.hashes)?;
             if again.0 == Judgement::Aside {
                 input = before;
                 break;
@@ -506,8 +520,7 @@ pub fn fuzz_part(part: &Part, code: &[u8], runs: u64, seed: u64, time: Duration)
             Judgement::Holds => counted += 1,
             Judgement::Broken(what, how) => {
                 let what = what.into_iter().next().unwrap_or_default();
-                let mut m = part.model(&input);
-                part.note_hashes(&mut m, &maker.said);
+                let m = maker.model(&input);
                 return Ok(Tried {
                     found: Some((
                         Counterexample {
@@ -523,4 +536,39 @@ pub fn fuzz_part(part: &Part, code: &[u8], runs: u64, seed: u64, time: Duration)
         }
     }
     Ok(Tried { found: None, counted })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lang::parse;
+    use crate::verify::with_part;
+
+    /// Of every slot in use it is known what was hashed to find it. A receiver that must not be 0 is drawn as 0 now and
+    /// then and gets another value later; what was put under the key 0 before is still there, and counts in the sum.
+    #[test]
+    fn every_slot_is_known() {
+        let file = parse(
+            "contract C\nstorage mapping(address => uint256) b at 2\nstorage uint256 total at 1\ninvariant sum(b) == total\n\
+             function send(address to, uint256 n)\n  reverts when to == address(0) || n > b[caller]\n  \
+             modifies b[caller], b[to]\n  ensures to != caller ==> b[to] == old(b[to]) + n",
+        )
+        .unwrap();
+        let mut others = 0;
+        let mut look = |p: &Part| {
+            let mut maker = Maker::new(p, &[], 1)?;
+            for _ in 0..400 {
+                let i = maker.input();
+                let m = maker.model(&i);
+                let named = [to_bytes(&i.env["caller"], 32), i.calldata[4..36].to_vec()];
+                for s in i.storage.keys().filter(|s| s.bits() > 64) {
+                    let hashed = m.preimages.get(s).unwrap_or_else(|| panic!("{s:x} in {i:?}"));
+                    others += u32::from(!named.contains(&hashed[..32].to_vec()));
+                }
+            }
+            Ok(())
+        };
+        with_part(&file, &file.blocks[0], &mut look).unwrap();
+        assert!(others > 0);
+    }
 }

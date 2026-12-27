@@ -604,3 +604,48 @@ fn bits(a: &Arena, v: &V) -> Option<T> {
         V::Place(_) | V::List(..) | V::Str(_) => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::real_runs::{no_solver, of_right_code, told};
+    use crate::run::{Ending, run};
+
+    /// What is said of the end of a call, and what is added to the question about it, is true of the end that right code
+    /// comes to. Otherwise it would be called impossible.
+    #[test]
+    fn a_real_end_is_a_possible_one() {
+        let ends = std::sync::atomic::AtomicU64::new(0);
+        of_right_code(24, |name, p, program, made| {
+            let (a, solver) = (p.a, no_solver());
+            let about = About::new(p, &solver, Duration::from_secs(600)).unwrap();
+            let end = any_end(a);
+            let all = about.statements(end).unwrap();
+            for (n, call) in made.iter().enumerate() {
+                let out = run(&program.code, &call.input, p.spec.file.fork);
+                if out.ending != Ending::Success {
+                    continue;
+                }
+                ends.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let (mut terms, _) = about.after(call, end, &all, &[]);
+                terms.extend(about.before(call, &terms));
+                let mut m = call.model.clone();
+                let (post, (memory, _, len)) = end;
+                m.preimages.extend(out.preimages);
+                m.samples = p.samples([&call.input.storage, &out.storage, &out.transient], &m);
+                m.vars.insert(post.storage, Val::Words(Rc::new(out.storage)));
+                m.vars.insert(post.transient, Val::Words(Rc::new(out.transient)));
+                m.vars.insert(len, Val::Bv(out.output.len().into()));
+                m.vars.insert(memory, Val::Bytes(Rc::new(out.output)));
+                p.note_hashes(&mut m, &terms);
+                let mut e = Eval::new(a, &p.spec.defs, &m);
+                for (i, t) in terms.iter().enumerate() {
+                    let what = all.get(i).map_or("the state before", |x| &x.0);
+                    assert_ne!(e.truth(*t), Ok(false), "{name}: {what}, with {:?}", call.input);
+                }
+                told(p, &m, (&terms, a.bool(false)), n, || format!("{name}, with {:?}", call.input));
+            }
+        });
+        assert!(ends.into_inner() > 100);
+    }
+}

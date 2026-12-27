@@ -405,7 +405,8 @@ impl<'a> Eval<'a> {
             || matches!(&*self.arena.node(t), Node::Keccak(v) if v.iter().all(|x| self.is_key(*x, level)))
     }
 
-    /// The key whose value lives in the slot, if the slot is one of the mapping.
+    /// The key whose value lives in the slot, if the slot is one of the mapping. A slot of which it is not known what
+    /// was hashed to find it counts as none, so a model has to know that of every slot that is in use.
     fn key_of(&self, slot: &BigUint, base: &BigUint, key: u32) -> Option<BigUint> {
         let input = self.model.preimages.get(slot).cloned().or_else(|| self.arena.hash_input(slot))?;
         if input.len() != 64 || BigUint::from_bytes_be(&input[32..]) != *base {

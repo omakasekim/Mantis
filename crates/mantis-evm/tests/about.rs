@@ -45,6 +45,18 @@ fn warned(spec: &str, words: &[&str]) {
 const TOKEN: &str = "storage mapping(address => uint256) b at 0\nstorage uint256 total at 1\n";
 const MOVE: &str = "function move(address to, uint256 n)\n  reverts when callvalue != 0 || n > b[caller]\n";
 
+/// Nothing is wrong with this one, and the calls that are made up for it must not be such that something seems to be:
+/// they begin with a receiver that is not allowed, and get another one.
+#[test]
+fn a_receiver_that_is_not_allowed() {
+    let transfer = "invariant sum(b) == total\nfunction transfer(address to, uint256 n) returns (bool ok)\n  \
+                    reverts when callvalue != 0\n  reverts when to == address(0)\n  reverts when n > b[caller]\n  \
+                    modifies b[caller], b[to]\n  ensures ok\n  \
+                    ensures to != caller ==> b[caller] == old(b[caller]) - n\n  \
+                    ensures to != caller ==> b[to] == old(b[to]) + n\n  ensures to == caller ==> b[to] == old(b[to])";
+    warned(&format!("{TOKEN}{transfer}"), &[]);
+}
+
 #[test]
 fn what_no_code_can_do() {
     // The case that is forgotten most often: both are the same account.

@@ -629,12 +629,11 @@ fn fill(part: &Part, values: &HashMap<T, BigUint>) -> Model {
             _ => {}
         }
     }
+    // All that lies in a mapping counts in its sum, also under keys that only this question had.
+    part.note_hashes(&mut m, &values.keys().copied().collect::<Vec<_>>());
     // Sums count keys the question never looked at. The rest goes to some of them, so that the sum is right.
     for (t, v) in values {
         let Node::MapSum(st, base, key, val, off) = &*a.node(*t) else { continue };
-        let mut keccaks = m.clone();
-        part.note_hashes(&mut keccaks, &values.keys().copied().collect::<Vec<_>>());
-        m.preimages = keccaks.preimages;
         let mut e = Eval::new(a, &part.spec.defs, &m);
         let (Ok(now), Ok(base)) = (e.bv(*t), e.bv(*base)) else { continue };
         let Some(Val::Words(w)) = m.vars.get(st).cloned() else { continue };

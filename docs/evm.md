@@ -122,6 +122,8 @@ sentence about it.
 - The tests compare the reading of each instruction with revm on thousands of random programs and on corner values,
   and change bytes of right code, or words of its specification, to see that it is refused, or that revm agrees that
   it is still right.
+- A false fact among those that are added to a question would make it easy to prove anything. For the examples and calls
+  that are made up, the tests look whether every such fact is true of the values of the run that really happens.
 - The evidence has every question z3 was asked. `check.sh` asks them again, with z3 alone. This repeats the solver's
   part. That the questions are the right ones is this program's part, and is done again only by `mantis recheck`.
 
