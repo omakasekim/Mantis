@@ -17,7 +17,7 @@ use crate::judge::{Earlier, first_refuted, judge};
 use crate::log::{Alarm, Blob, Blobs, Event, Log, Outcome, Why};
 use crate::project::{AgentConfig, Format, LimitsConfig, Pinned, Project};
 use crate::prompt::{self, BYTES_PER_TOKEN, Last, Situation, tokens};
-use crate::util::{line, now_ms};
+use crate::util::{digits_only, line, now_ms};
 use crate::verify::{self, Room};
 use crate::{guard, proc};
 
@@ -617,13 +617,18 @@ impl Work<'_> {
     fn lemmas(&self, last: Option<&Last>) -> Vec<mantis_lemmas::Lemma> {
         let Some(path) = self.run.project.lemma_store().filter(|p| p.exists()) else { return vec![] };
         let task = &self.run.pinned.task;
-        let query = match last.and_then(|l| l.verdict.as_ref()) {
-            Some(Verdict::Rejected { obligations, feedback }) => {
+        let open = match last.and_then(|l| l.verdict.as_ref()) {
+            Some(Verdict::Rejected { obligations, feedback }) if !obligations.is_empty() => {
                 let open = obligations.iter().filter(|o| o.outcome != mantis_core::Outcome::Proved);
-                open.map(|o| o.name.clone() + " ").collect::<String>() + feedback
+                Some(open.map(|o| o.name.clone() + " ").collect::<String>() + feedback)
             }
-            _ => task.spec.values().fold(task.name.clone(), |a, t| a + " " + t),
+            // A missing file or a slip in its form says nothing about the goal.
+            _ => None,
         };
+        let query = open.unwrap_or_else(|| {
+            let texts = task.spec.values().filter(|t| digits_only(t).is_none());
+            texts.fold(task.name.clone(), |a, t| a + " " + t)
+        });
         Store::open(&path).and_then(|s| s.search(&query, Some(&task.backend), 4)).unwrap_or_else(|e| {
             (self.run.warn)(&format!("no lemmas for this prompt: {e}"));
             vec![]

@@ -172,6 +172,10 @@ fn lemmas() {
     p.approve();
     assert!(offered());
     p.run(&["report"]).is(0);
+    // Also when the checker has said only that something is missing beside the code that is given.
+    std::fs::write(p.path("p/spec/code.toy"), "f = (x + y) % 256\nneeds a lemma\n").unwrap();
+    p.approve();
+    assert!(offered());
     p.config(&format!("{}[lemmas]\noff = true\n", agent(&["give-up"], "")));
     assert!(!offered());
 }
