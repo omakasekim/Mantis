@@ -1,0 +1,1 @@
+The largest number of a list: at least as large as each of them, and one of them.

@@ -93,3 +93,8 @@ fn deployed() {
 fn solidity() {
     example("solidity");
 }
+
+#[test]
+fn largest() {
+    example("largest");
+}

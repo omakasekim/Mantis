@@ -796,7 +796,19 @@ impl<'s, 'a> Cx<'s, 'a> {
                 all.extend(self.spec.file.defines.iter().map(|d| d.name.as_str()));
                 all.extend(BUILTIN);
                 let d = Diag::new(pos, format!("there is nothing called `{n}` here"));
+                let of =
+                    self.spec.file.blocks.iter().find(
+                        |b| matches!(&b.call, Call::Function { params, .. } if params.iter().any(|p| p.name == n)),
+                    );
                 Err(match n {
+                    _ if of.is_some() => {
+                        let f = of.map_or("", |b| b.plain.as_str());
+                        d.help(format!(
+                            "`{n}` is a parameter of `{f}`, but this place is also reached by calls that are none of `{f}`: \
+                             another function, or calldata that is too short or has bits or offsets it may not have. \
+                             Turn those away before, or write `@invariant[{f}]`, `@let[{f}]`"
+                        ))
+                    }
                     "msg" | "tx" | "block" => {
                         d.help("write `caller`, `callvalue`, `origin`, `timestamp` or `blocknumber`")
                     }

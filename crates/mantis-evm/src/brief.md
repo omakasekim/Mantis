@@ -36,6 +36,30 @@ get:
   can reach one is not accepted.
 - An access to memory at an offset that comes from outside must be bounded: beyond 2**42 it counts as a failure.
 
+## Calldata
+
+After the four bytes of the selector each argument has 32 bytes. A list or `bytes` has an offset there, counted from
+byte 4; at 4 + offset is the length, and behind it the elements, 32 bytes each. A call belongs to the function if
+
+- calldata has all these words of 32 bytes: `calldata.size >= 4 + 32 * arguments`;
+- the unused high bits of an address, bool or small number are zero (of a negative number, one);
+- 4 + offset + 32 <= calldata.size, and 4 + offset + 32 + 32 * length <= calldata.size (for `bytes`: + length).
+
+Nothing else is asked for: an offset may be 0, or not a multiple of 32, and more bytes may follow. Offset and length are
+any words, so compare them with 2**32 before you add or multiply. For a list as the only argument:
+
+```
+  PUSH 0x24 CALLDATASIZE LT PUSH fail JUMPI
+  PUSH 4 CALLDATALOAD                           // offset
+  DUP1 PUSH 32 SHR PUSH fail JUMPI
+  PUSH 0x24 ADD                                 // first
+  DUP1 CALLDATASIZE LT PUSH fail JUMPI
+  PUSH 0x20 DUP2 SUB CALLDATALOAD               // length first
+  DUP1 PUSH 32 SHR PUSH fail JUMPI
+  DUP1 PUSH 5 SHL DUP3 ADD                      // end length first
+  CALLDATASIZE LT PUSH fail JUMPI               // length first
+```
+
 ## Loops
 
 A loop whose number of rounds is known is simply followed. Any other needs an invariant and a measure, written below its
@@ -57,6 +81,8 @@ loop:                                         // i total length
   `@invariant balances[to] == old(balances[to]) + i`. That only what `modifies` names has changed is added by itself.
 - If a loop writes to memory at an offset that varies, all of memory is unknown after it, so say what you still need,
   such as `memory.word(0x40)`.
+- An argument of a function made with `define` must be sure to fit its type, which a difference or sum is not: write
+  `f(wrap(n - i))`.
 - `@decreases` is a number that gets smaller with each round and is not negative at its start; several with commas count
   like digits.
 - `@invariant[transfer] P` is for one function only, if several run through the same loop.

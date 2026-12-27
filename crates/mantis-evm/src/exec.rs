@@ -229,6 +229,19 @@ impl<'s, 'a> Exec<'s, 'a> {
         (script(self.a, &all, mode, values), p.approximate)
     }
 
+    /// A question that leaves out what is seldom needed: what bytes beyond the end are, and, if `plain`, whatever
+    /// is known of all values of something. With less known, `unsat` is as good as ever; `sat` says nothing.
+    pub fn lean_question(&self, hyps: &[T], goal: T, plain: bool) -> Script {
+        let quantified =
+            |t: &T| self.a.reachable(&[*t]).into_iter().any(|x| matches!(&*self.a.node(x), Node::Forall(..)));
+        let hyps: Vec<T> = hyps.iter().copied().filter(|h| !(plain && quantified(h))).collect();
+        let p = Facts { arena: self.a, defs: &self.spec.defs, bounded: &[] }.prepare(&hyps, goal);
+        let mut all = p.formulas;
+        all.extend(p.facts);
+        all.extend(p.products);
+        script(self.a, &all, Mode::Open, false)
+    }
+
     fn explore(&mut self, start: Path, mut cut_here: bool) -> R<()> {
         let mut todo = vec![start];
         while let Some(mut p) = todo.pop() {
@@ -309,7 +322,15 @@ impl<'s, 'a> Exec<'s, 'a> {
         }
         let pc = p.pc;
         let entry = p.look();
-        self.claims(&p, &entry, None)?;
+        let known = self.goals.len();
+        if let Err(e) = self.claims(&p, &entry, None) {
+            // An invariant may well make no sense for a run that cannot get here.
+            if matches!(e, Stop::Wrong(_)) && self.impossible(&p)? {
+                self.goals.truncate(known);
+                return Ok(());
+            }
+            return Err(e);
+        }
         let id = self.loops.len();
         self.loops.push(Loop {
             pc,
@@ -504,6 +525,23 @@ impl<'s, 'a> Exec<'s, 'a> {
     }
 
     // Decisions.
+
+    /// Whether no run takes this path, asked with more patience than at a decision.
+    fn impossible(&mut self, p: &Path) -> R<bool> {
+        let never = self.a.bool(false);
+        let scripts = [
+            self.lean_question(&p.conds, never, true),
+            self.lean_question(&p.conds, never, false),
+            self.question(&p.conds, never, Mode::Open, false).0,
+        ];
+        for ((r, _), s) in self.solver.ask_all(&scripts, self.solver.time).into_iter().zip(&scripts) {
+            if r? == Answer::Unsat {
+                self.pruned.push((p.pc, s.text.clone()));
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 
     /// The path with the condition, and with its opposite, each only if it may be possible.
     fn split(&mut self, p: Path, cond: T) -> R<(Option<Path>, Option<Path>)> {

@@ -289,6 +289,25 @@ fn decide(
     let mut reasons: BTreeMap<usize, String> = BTreeMap::new();
     // Most questions are easy. For the others it pays to look at cases before spending all the time.
     let quick = Duration::from_secs(2);
+    // Most need little of what is known, and the rest of it only keeps the solver busy.
+    for plain in [true, false] {
+        let mut left = vec![];
+        for some in todo.chunks(32) {
+            let scripts: Vec<Script> =
+                some.iter().map(|i| exec.lean_question(&goals[*i].hyps, goals[*i].goal, plain)).collect();
+            for (k, (r, ms)) in solver.ask_all(&scripts, solver.time.min(quick)).into_iter().enumerate() {
+                let total = spent.entry(some[k]).or_default();
+                *total += ms;
+                if r? == Answer::Unsat {
+                    let scripts = vec![scripts[k].text.clone()];
+                    out[some[k]] = Some(Asked { outcome: Outcome::Proved, millis: *total, scripts });
+                } else {
+                    left.push(some[k]);
+                }
+            }
+        }
+        todo = left;
+    }
     let mut passes = vec![(Mode::Open, solver.time.min(quick))];
     if solver.time > quick {
         passes.push((Mode::Open, solver.time));
@@ -381,10 +400,48 @@ fn decide(
     Ok(out.into_iter().flatten().collect())
 }
 
+/// Shows something for all numbers below an end: for the last one, and for the others. That is how it grows from
+/// one round of a loop to the next.
+fn by_last(
+    a: &Arena,
+    exec: &Exec,
+    g: &Goal,
+    (level, w, body): (u32, u32, T),
+    solver: &Solver,
+) -> Result<Option<Vec<String>>, Trouble> {
+    let x = a.var("some", Sort::Bv(w));
+    let one = a.instantiate(body, &[(level, x)]);
+    let end = a.reachable(&[one]).into_iter().find_map(|t| match &*a.node(t) {
+        Node::Ult(y, end) if *y == x && a.ground(*end) => Some(*end),
+        _ => None,
+    });
+    let Some(end) = end else { return Ok(None) };
+    // Whatever this is, `x` is it or is not.
+    let last = a.sub(end, a.num(1, w));
+    let mut others = g.hyps.clone();
+    others.push(a.ne(x, last));
+    let scripts = [
+        exec.lean_question(&g.hyps, a.instantiate(body, &[(level, last)]), false),
+        exec.lean_question(&others, one, false),
+    ];
+    for (r, _) in solver.ask_all(&scripts, solver.time.min(Duration::from_secs(20))) {
+        if r? != Answer::Unsat {
+            return Ok(None);
+        }
+    }
+    Ok(Some(scripts.into_iter().map(|s| s.text).collect()))
+}
+
 /// Shows each part of a goal that says several things, plainly or in cases.
 fn by_parts(a: &Arena, exec: &Exec, g: &Goal, solver: &Solver) -> Result<Option<Vec<String>>, Trouble> {
     let parts = match &*a.node(g.goal) {
         Node::And(v) => v.clone(),
+        Node::Forall(level, w, body) => {
+            if let Some(proof) = by_last(a, exec, g, (*level, *w, *body), solver)? {
+                return Ok(Some(proof));
+            }
+            return by_cases(a, exec, g, solver);
+        }
         _ => return by_cases(a, exec, g, solver),
     };
     let scripts: Vec<Script> = parts.iter().map(|t| exec.question(&g.hyps, *t, Mode::Open, false).0).collect();

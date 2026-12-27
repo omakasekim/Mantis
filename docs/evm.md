@@ -70,6 +70,11 @@ needs, so nothing is lost; to put a number into a word, `wrap` has to be written
 **Products.** z3 is slow at multiplying unknown words. It is asked first with products and quotients as unknowns, of
 which some true facts are known, and exactly after that. The facts are checked for all five-bit words in the tests.
 
+**Several questions for one statement.** z3 is asked first with part of what is known, which is often enough and
+quicker. `unsat` from less is worth as much; any other answer to such a question is ignored. A statement can also be
+split into cases that together are all there are: its parts, two slots that are equal or not, the last element and
+the others. It counts as shown only if every case is.
+
 **Memory.** It is an array of bytes, zero at first. To touch a byte beyond 2^42 costs more gas than a 64-bit counter
 can hold, so it counts as a failure. For anything closer, enough gas is assumed.
 

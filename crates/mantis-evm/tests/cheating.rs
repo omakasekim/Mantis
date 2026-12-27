@@ -297,3 +297,50 @@ fn ways_left_out_are_in_the_evidence() {
     assert_eq!(ways.len(), 1, "{:?}", p.evidence.keys());
     assert!(ways[0].1.contains("(check-sat)"));
 }
+
+/// Calldata can be looked at in more ways than one. That no other call comes to this loop is seen, if not at once;
+/// if one does, the message says so.
+#[test]
+fn names_of_a_function_in_a_loop_only_it_reaches() {
+    let spec = "function f(uint256[] xs)\n  reverts when callvalue != 0\notherwise reverts";
+    let asm = |offset: &str| {
+        format!(
+            "CALLVALUE PUSH fail JUMPI PUSH 0x24 CALLDATASIZE LT PUSH fail JUMPI
+             PUSH0 CALLDATALOAD PUSH 0xe0 SHR PUSH selector(\"f(uint256[])\") EQ ISZERO PUSH fail JUMPI
+             PUSH 4 CALLDATALOAD {offset} PUSH 0x24 ADD
+             PUSH 0x20 DUP2 SUB CALLDATALOAD DUP1 DUP3 CALLDATASIZE SUB PUSH 5 SHR LT PUSH fail JUMPI
+             PUSH0
+             loop:
+               @invariant stack[0] <= xs.length && stack[1] == xs.length
+               @decreases xs.length - stack[0]
+             DUP2 DUP2 EQ PUSH end JUMPI PUSH 1 ADD PUSH loop JUMP
+             end: STOP
+             fail: PUSH0 PUSH0 REVERT"
+        )
+    };
+    proved(spec, &asm("DUP1 PUSH 0x24 CALLDATASIZE SUB LT PUSH fail JUMPI"));
+    refused(spec, &asm(""), "`xs` is a parameter of `f`");
+}
+
+/// "For all" and "there is" across the rounds of a loop.
+#[test]
+fn statements_about_all_elements() {
+    let spec = "function f(uint256[] xs) returns (bool ok)\n  requires xs.length < 2**32 && callvalue == 0\n  ensures ok ==> (forall i in 0..xs.length: xs[i] != 0)";
+    let asm = |inv: &str| {
+        format!(
+            "PUSH 4 CALLDATALOAD PUSH 0x24 ADD PUSH 0x20 DUP2 SUB CALLDATALOAD PUSH0
+             loop:
+               @invariant stack[0] <= xs.length && stack[1] == xs.length
+               {inv}
+               @decreases xs.length - stack[0]
+             DUP2 DUP2 EQ PUSH all JUMPI
+             DUP1 PUSH 5 SHL DUP4 ADD CALLDATALOAD ISZERO PUSH none JUMPI
+             PUSH 1 ADD PUSH loop JUMP
+             all: PUSH 1 PUSH0 MSTORE PUSH 32 PUSH0 RETURN
+             none: PUSH 32 PUSH0 RETURN"
+        )
+    };
+    proved(spec, &asm("@invariant forall k in 0..stack[0]: xs[k] != 0"));
+    refused(spec, &asm(""), "ensures 1");
+    refused(spec, &asm("@invariant forall k in 0..stack[0] + 1: xs[k] != 0"), "invariant 2");
+}

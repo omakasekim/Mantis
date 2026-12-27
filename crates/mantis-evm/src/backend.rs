@@ -437,7 +437,9 @@ impl Backend for Evm {
         let mut s = String::from(include_str!("brief.md"));
         if let Some(code) = &read.code {
             s += "\n## The bytecode\n\nIt is given and stays as it is. Answer with one file, `code.inv`, that has the \
-                  invariants its loops need. It may be empty if there are no loops.\n\n```\n";
+                  invariants its loops need, each below the place of a JUMPDEST. There are no instructions in it, and \
+                  it may be empty if there are no loops. For example:\n\n```\nat loop = 0x1a\n  @let i = stack[0]\n  \
+                  @invariant i <= n\n  @decreases n - i\n```\n\nThe code:\n\n```\n";
             s += &disassemble(code, read.file.fork);
             s += "```\n";
         } else {

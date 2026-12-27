@@ -1,0 +1,9 @@
+contract Largest
+
+function largest(uint256[] xs) returns (uint256 m)
+  reverts when callvalue != 0
+  reverts when xs.length == 0
+  ensures forall i in 0..xs.length: xs[i] <= m
+  ensures exists i in 0..xs.length: xs[i] == m
+
+otherwise reverts
