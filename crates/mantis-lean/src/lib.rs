@@ -14,6 +14,7 @@ mod options;
 mod probe;
 mod text;
 mod toolchain;
+mod twin;
 
 use std::sync::OnceLock;
 
@@ -25,6 +26,7 @@ pub use options::{Options, STANDARD_AXIOMS};
 pub use probe::{At, Goal, GoalState, Place, Tried};
 pub use text::without_comments;
 pub use toolchain::HOW_TO_GET;
+pub use twin::{Mark, Twin};
 
 /// Lean is looked for when it is first needed.
 #[derive(Default)]

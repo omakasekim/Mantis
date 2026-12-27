@@ -37,10 +37,14 @@ The candidate is `program.rs`, with `pub fn add(a: u64, b: u64, m: u64) -> u64`,
    stands as the compiler has it, and refuses one with a quote, a backslash, a line end or a character outside ASCII. Then it looks
    at the file that Aeneas wrote. There may be definitions in it, written as Aeneas writes them, and for each field of a recursive
    type the one theorem that `rfl` proves. Nothing else may be there: no axiom, no notation, no other command or attribute.
-4. **Names.** Mantis defines `Solution.f` as the translated `program.f`, for each function that is asked for. It refuses programs
-   with names that would hide those of the library in the Lean text.
-5. **The way of Lean**, with the specification first, then the translation, then the proofs. A candidate that defines `Solution.f`
-   itself meets a kernel that has this name already.
+4. **Names.** Lean takes a name for the one that is nearest. A method `ok` would stand for the `ok` of the translation in every other
+   method of its type, a method `f` for a function `f`, and a variable for the module of its name. So the names of definitions are
+   written out in full, and Mantis has the program translated a second time, with a mark at each name that the program chose, which
+   nothing else can have. The judge then goes through what Lean made of both files. It has to be the same, definition by definition;
+   if not, the candidate hears which name was taken for which.
+5. **`Solution.f`** is defined as the translated `program.f`, for each function that is asked for.
+6. **The way of Lean**, with the specification first, then the translation, then the proofs. A candidate that defines `Solution.f`
+   itself meets a kernel that has this name already. The proofs may rest on the three axioms of Lean's own library and on no other.
 
 ## What is trusted, beside what [Lean](lean.md) lists
 
@@ -49,8 +53,8 @@ The candidate is `program.rs`, with `pub fn add(a: u64, b: u64, m: u64) -> u64`,
 - **The library of Aeneas**, which describes that of Rust. Where it only claims something by an axiom, a proof that uses it is
   refused. The compiled files of Aeneas and Mathlib are taken as they are by the first kernel; the second one, con-ron, checks what the
   proof uses.
-- The steps 1 and 3 above, which are there because the translation would not always say so when it means something else than the
-  program. They are in `text.rs`, `llbc.rs` and `written.rs` of `mantis-aeneas`.
+- The steps 1, 3 and 4 above, which are there because the translation would not always say so when it means something else than the
+  program. They are in `text.rs`, `llbc.rs` and `written.rs` of `mantis-aeneas`, and in `Gate.lean` of `mantis-lean`.
 
 `program/Program.lean` and `program/how.txt` in a bundle have the translation and the commands that make it again. `recheck.sh`
 checks the proofs about it, not the translation; `mantis recheck` makes the translation again.

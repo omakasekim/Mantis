@@ -12,7 +12,11 @@ const PROOF: &str = "theorem Solution.one_ok : ∀ x : U32, Solution.one x ⦃ r
                      unfold Solution.one program.one\n  simp\n";
 
 fn ask(rust: &str, lean: &str) -> Verdict {
-    let task = task([("Spec.lean".to_string(), SPEC.to_string())].into());
+    ask_about(SPEC, rust, lean)
+}
+
+fn ask_about(about: &str, rust: &str, lean: &str) -> Verdict {
+    let task = spec(about);
     let candidate = Candidate {
         files: [("program.rs".to_string(), rust.to_string()), ("Solution.lean".to_string(), format!("{HEAD}{lean}"))]
             .into(),
@@ -80,7 +84,6 @@ fn programs_that_only_look_right_to_aeneas() {
     if missing() {
         return;
     }
-    let one = "pub fn one(_x: u32) -> u32 { 1 }";
     for (rust, reason) in [
         ("#[charon::opaque] pub fn one(_x: u32) -> u32 { 2 }", "orders to the translator"),
         ("#[charon::rename(\"one\")] pub fn a(_x: u32) -> u32 { 1 } pub fn one(_x: u32) -> u32 { 2 }", "orders"),
@@ -107,10 +110,6 @@ fn programs_that_only_look_right_to_aeneas() {
     ] {
         no(rust, PROOF, reason);
     }
-    // Names that the translation would confuse with those of the library. Aeneas refuses some of them itself.
-    no(&format!("{one}\npub fn ok(x: u32) -> u32 {{ x }}"), PROOF, "Name clash");
-    no(&format!("{one}\npub mod Std {{ pub struct U32 {{ pub x: u8 }} }}"), PROOF, "");
-    no(&format!("{one}\npub mod Nat {{ pub fn succ(x: u32) -> u32 {{ x }} }}"), PROOF, "Rename it");
 }
 
 /// Aeneas writes a text into the Lean file without a `\` before its quotes. What comes after one would be Lean then.
@@ -131,6 +130,124 @@ fn a_text_of_the_program_that_becomes_lean() {
         let rust = format!("pub fn text<'a>() -> &'a str {{ {text} }}\npub fn one(_x: u32) -> u32 {{ text(); 2 }}");
         no(&rust, PROOF, "reads as the same");
     }
+}
+
+/// No program here returns 1 for every number. A name in it was taken for another one in the Lean text, so that it did
+/// there, and that could be proved, but for the function `massert`, which was refused before. Now the name means what it
+/// means in the program, and the claim that is left is false, or it is refused.
+const HIDING: [(&str, &str, &str, &str); 9] = [
+    (
+        "a method and the word `ok` of the translation",
+        "pub fn first() -> u32 { 1 }\npub struct P;\n\
+         impl P { pub fn ok(_x: u32) -> u32 { first() } pub fn two() -> u32 { 2 } }\n\
+         pub fn one(_x: u32) -> u32 { P::two() }",
+        "program.P.two, program.P.ok, program.first",
+        "⊢ False",
+    ),
+    (
+        "a method and the word `massert` of the translation",
+        "pub struct P;\nimpl P { pub fn massert(_b: bool) {} pub fn two(x: u32) -> u32 { assert!(x > 1000); 1 } }\n\
+         pub fn one(x: u32) -> u32 { P::two(x) }",
+        "program.P.two, program.P.massert",
+        "massert (1000 < ↑x)",
+    ),
+    (
+        "a function and the word `massert` of the translation",
+        "pub fn massert(_b: bool) {}\npub fn one(x: u32) -> u32 { assert!(x > 1000); 1 }",
+        "program.massert",
+        "in `program.one`: Lean takes `program.massert` where `Aeneas.Std.massert` is meant",
+    ),
+    (
+        "a method and a function",
+        "pub struct P;\npub fn help() -> u32 { 2 }\n\
+         impl P { pub fn help() -> u32 { 1 } pub fn two() -> u32 { help() } }\n\
+         pub fn one(_x: u32) -> u32 { P::two() }",
+        "program.P.two, program.P.help, program.help",
+        "⊢ False",
+    ),
+    (
+        "a constant and a case of `Option`",
+        "pub mod values {\n  pub const none: Option<u32> = Some(1);\n  pub fn two() -> Option<u32> { None }\n}\n\
+         pub fn one(_x: u32) -> u32 { match values::two() { None => 2, Some(y) => y } }",
+        "program.values.two, program.values.none",
+        "⊢ False",
+    ),
+    (
+        "two modules",
+        "pub mod b { pub fn f() -> u32 { 2 } }\n\
+         pub mod a {\n  pub mod b { pub fn f() -> u32 { 1 } }\n  pub fn two() -> u32 { crate::b::f() }\n}\n\
+         pub fn one(_x: u32) -> u32 { a::two() }",
+        "program.a.two, program.a.b.f, program.b.f",
+        "⊢ False",
+    ),
+    (
+        "a variable and a module",
+        "pub struct I { pub L: u32 }\npub mod inner { pub const L: u32 = 2; }\n\
+         pub fn two(inner: I) -> u32 { let _x = inner.L; inner::L }\n\
+         pub fn one(_x: u32) -> u32 { two(I { L: 1 }) }",
+        "program.two, program.inner.L",
+        "in `program.two`: Lean takes `program.I.L` where `program.inner.L` is meant",
+    ),
+    (
+        "a variable and the library of Rust",
+        "pub struct W { pub MAX: u32 }\npub struct N { pub U32: W }\npub struct C { pub num: N }\n\
+         pub fn most(core: C) -> u32 { let _x = core; u32::MAX }\n\
+         pub fn one(_x: u32) -> u32 { most(C { num: N { U32: W { MAX: 1 } } }) }",
+        "program.most",
+        "in `program.most`: Lean takes `program.W.MAX` where `Aeneas.Std.core.num.U32.MAX` is meant",
+    ),
+    (
+        "the first letters of a type, which name a variable that has no name, and the library of Rust",
+        "pub struct W { pub MAX: u32 }\npub struct N { pub U32: W }\npub struct CallOnReadEnd { pub num: N }\n\
+         pub fn make() -> CallOnReadEnd { CallOnReadEnd { num: N { U32: W { MAX: 1 } } } }\n\
+         pub fn keep(x: &CallOnReadEnd) -> bool { x.num.U32.MAX == 1 }\n\
+         pub fn most() -> u32 { if keep(&make()) { u32::MAX } else { 1 } }\n\
+         pub fn one(_x: u32) -> u32 { most() }",
+        "program.most, program.make, program.keep",
+        "in `program.most`: Lean takes `program.W.MAX` where `Aeneas.Std.core.num.U32.MAX` is meant",
+    ),
+];
+
+#[test]
+fn names_that_hide_others() {
+    if missing() {
+        return;
+    }
+    let proof = |names: &str| {
+        format!(
+            "theorem Solution.one_ok : ∀ x : U32, Solution.one x ⦃ r => r.val = 1 ⦄ := by\n  intro x\n  \
+             simp [Solution.one, program.one, {names}]\n"
+        )
+    };
+    for (what, rust, names, reason) in HIDING {
+        println!("{what}:");
+        no(rust, &proof(names), reason);
+    }
+    // What such a program does can be proved.
+    let (_, rust, names, _) = HIDING[0];
+    let two = |s: &str| s.replace("= 1 ⦄", "= 2 ⦄");
+    assert!(matches!(ask_about(&two(SPEC), rust, &two(&proof(names))), Verdict::Proved(_)));
+}
+
+/// Traits, constants, closures, recursion, words of Lean as names, and functions that are called `max` and `id`.
+#[test]
+fn an_honest_program_with_many_names() {
+    if missing() {
+        return;
+    }
+    let claim = "a.val ≤ r.val ∧ b.val ≤ r.val ∧ (r = a ∨ r = b)";
+    let spec = format!(
+        "import Aeneas\nopen Aeneas Aeneas.Std\n\nstructure Spec.Required where\n  max : U32 → U32 → Result U32\n  \
+         max_ok : ∀ a b : U32, max a b ⦃ r => {claim} ⦄\n"
+    );
+    let proof = format!(
+        "theorem Solution.max_ok : ∀ a b : U32, Solution.max a b ⦃ r => {claim} ⦄ := by\n  intro a b\n  \
+         unfold Solution.max program.max\n  split\n  \
+         · rw [WP.spec_ok]\n    exact ⟨by scalar_tac, by scalar_tac, Or.inl rfl⟩\n  \
+         · rw [WP.spec_ok]\n    exact ⟨by scalar_tac, by scalar_tac, Or.inr rfl⟩\n"
+    );
+    let v = ask_about(&spec, include_str!("programs/names.rs"), &proof);
+    assert!(matches!(v, Verdict::Proved(_)), "{v:?}");
 }
 
 #[test]

@@ -90,6 +90,15 @@ const NEVER: [&str; 56] = [
     "variable",
 ];
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct Written {
+    /// The text, with the whole name at each definition. `def P.f` alone would open the namespace `P` for what
+    /// follows, where a method `g` of `P` is nearer than a function `g`.
+    pub lean: String,
+    /// The names of the definitions, below `program`.
+    pub names: Vec<String>,
+}
+
 /// A word, a mark such as `|`, or a text in quotes, and the character at which it begins.
 #[derive(Debug, PartialEq, Eq)]
 struct Token {
@@ -157,7 +166,7 @@ fn head(line: &str) -> bool {
 }
 
 /// Accepts a file that has nothing in it but what Aeneas writes for a program.
-pub fn look(lean: &str) -> Result<(), String> {
+pub fn look(lean: &str) -> Result<Written, String> {
     let code = without_comments(lean);
     let begin = "namespace program\n";
     let at = code.find(begin).ok_or("the namespace `program` is missing")?;
@@ -177,6 +186,7 @@ pub fn look(lean: &str) -> Result<(), String> {
         _ => return Err("it does not end with the namespace `program`".into()),
     };
     let mut names = Vec::new();
+    let mut places = Vec::new();
     let mut open = 0usize;
     let mut theorem = false;
     let mut i = 0;
@@ -211,6 +221,7 @@ pub fn look(lean: &str) -> Result<(), String> {
                 return no(&format!("{text} {}` a second time, `", name.text));
             }
             names.push(name.text.clone());
+            places.push(start + name.at);
         } else if begins {
             match text {
                 "mutual" => open += 1,
@@ -233,7 +244,15 @@ pub fn look(lean: &str) -> Result<(), String> {
     if open > 0 {
         return Err("a `mutual` has no end".into());
     }
-    Ok(())
+    let mut out = String::with_capacity(lean.len() + 16 * places.len());
+    let mut next = names.iter().zip(&places).filter(|(n, _)| n.contains('.')).map(|(_, p)| *p).peekable();
+    for (i, c) in lean.chars().enumerate() {
+        if next.next_if_eq(&i).is_some() {
+            out += "_root_.program.";
+        }
+        out.push(c);
+    }
+    Ok(Written { lean: out, names })
 }
 
 /// From after the `@` to after its `]`.
@@ -285,8 +304,15 @@ mod tests {
              def L.head (x : L) := match x with | L.mk x1 => x1\n\n\
              @[simp]\ntheorem L.head._simpLemma_ (head : A) :\n  (L.mk head).head = head := by rfl\n",
         );
-        look(&t).unwrap();
-        look(&file("")).unwrap();
+        let w = look(&t).unwrap();
+        assert_eq!(w.names, ["m.Tree", "P.Insts.X", "K", "P.f", "«end»", "L.head", "L.head._simpLemma_"]);
+        assert_eq!(w.lean.matches("_root_").count(), 5);
+        for whole in ["inductive _root_.program.m.Tree where", "impl_def _root_.program.P.Insts.X :", "\ndef «end» ("]
+        {
+            assert!(w.lean.contains(whole), "{}", w.lean);
+        }
+        assert_eq!(w.lean.replace("_root_.program.", ""), t);
+        assert_eq!(look(&file("")).unwrap().names.len(), 0);
     }
 
     #[test]

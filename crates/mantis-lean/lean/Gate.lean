@@ -228,6 +228,110 @@ def dump (mod root : Name) (wanted : List Name) : IO Unit := do
     for n in wanted do wConst n
   act.run source |>.run' { text := ← IO.getStdout }
 
+/-! ### Two translations of one program
+
+A translator writes the names of a program into Lean text, where one name can hide another. So there is a second
+translation, in which the names of the program are such that nothing else has them. What Lean made of the two has to
+be the same, but for these names. Of a proof only the statement is compared. -/
+
+structure Pairs where
+  there : HashMap Name Name := {}
+  back : HashMap Name Name := {}
+  todo : List (Name × Name) := []
+  seen : HashSet (Expr × Expr) := {}
+
+abbrev Same := ReaderT (HashMap Name ConstantInfo × HashMap Name ConstantInfo) (StateT Pairs (Except String))
+
+/-- What a term is, for a person who looks for the name that was taken for another one. -/
+def named (e : Expr) : String :=
+  match e.getAppFn.consumeMData with
+  | .const n _ => s!"`{n}`"
+  | .bvar _ => "a variable"
+  | .proj s i _ => s!"field {i + 1} of `{s}`"
+  | .lit (.natVal n) => s!"the number {n}"
+  | .lit (.strVal s) => s!"the text {repr s}"
+  | .sort _ => "a type"
+  | .lam .. => "a function"
+  | .forallE .. => "a type of functions"
+  | _ => "something else"
+
+/-- `a` stands in the one where `b` stands in the other, and has to do so everywhere. -/
+def pair (a b : Name) : Same Unit := do
+  let (one, two) ← read
+  if a == b && !one.contains a && !two.contains b then return
+  let s ← get
+  let new := !s.there.contains a && !s.back.contains b
+  unless one.contains a && two.contains b && (new || s.there[a]? == some b) do
+    throw s!"Lean takes `{a}` where `{b}` is meant"
+  if new then
+    set { s with there := s.there.insert a b, back := s.back.insert b a, todo := (a, b) :: s.todo }
+
+partial def sameTerm (x y : Expr) : Same Unit := do
+  let x := x.consumeMData
+  let y := y.consumeMData
+  if (← get).seen.contains (x, y) then return
+  let differ : Same Unit := throw s!"Lean takes {named x} where {named y} is meant"
+  match x, y with
+  | .bvar i, .bvar j => unless i == j do throw "Lean takes one variable for another"
+  | .sort l, .sort m => unless l == m do differ
+  | .lit l, .lit m => unless l == m do differ
+  | .const a us, .const b vs => do pair a b; unless us == vs do differ
+  | .app f a, .app g b => do
+    -- The head first, which says more than the arguments.
+    unless f.getAppFn.isConst == g.getAppFn.isConst && x.getAppNumArgs == y.getAppNumArgs do differ
+    sameTerm f g
+    sameTerm a b
+  | .lam _ t b _, .lam _ u c _ => do sameTerm t u; sameTerm b c
+  | .forallE _ t b _, .forallE _ u c _ => do sameTerm t u; sameTerm b c
+  | .letE _ t v b _, .letE _ u w c _ => do sameTerm t u; sameTerm v w; sameTerm b c
+  | .proj s i e, .proj t j f => do pair s t; unless i == j do differ; sameTerm e f
+  | _, _ => differ
+  modify fun s => { s with seen := s.seen.insert (x, y) }
+
+def sameConstant (x y : ConstantInfo) : Same Unit := do
+  let differ : Same Unit := throw "Lean made two different things of it"
+  let names (a b : List Name) : Same Unit := do
+    unless a.length == b.length do differ
+    for (n, m) in a.zip b do pair n m
+  unless x.levelParams == y.levelParams do differ
+  sameTerm x.type y.type
+  match x, y with
+  | .defnInfo a, .defnInfo b => sameTerm a.value b.value
+  | .opaqueInfo a, .opaqueInfo b => sameTerm a.value b.value
+  | .thmInfo _, .thmInfo _ => return
+  | .inductInfo a, .inductInfo b => do
+    names a.all b.all
+    names a.ctors b.ctors
+    unless a.numParams == b.numParams && a.numIndices == b.numIndices do differ
+  | .ctorInfo a, .ctorInfo b => do
+    pair a.induct b.induct
+    unless a.cidx == b.cidx && a.numParams == b.numParams && a.numFields == b.numFields do differ
+  | .recInfo a, .recInfo b => do
+    names a.all b.all
+    names (a.rules.map (·.ctor)) (b.rules.map (·.ctor))
+    for (r, t) in a.rules.zip b.rules do sameTerm r.rhs t.rhs
+  | _, _ => differ
+
+partial def samePairs : Same Unit := do
+  let s ← get
+  let (a, b) :: rest := s.todo | return
+  set { s with todo := rest }
+  let (one, two) ← read
+  if let (some x, some y) := (one[a]?, two[b]?) then
+    try sameConstant x y catch e => throw s!"in `{a}`: {e}"
+  samePairs
+
+/-- Why the constants `wanted` of the two modules, and those that they rest on, are not the same. -/
+def same (one two : HashMap Name ConstantInfo) (wanted : List (Name × Name)) : Except String Unit :=
+  (do for (a, b) in wanted do
+        unless one.contains a && two.contains b do throw s!"there is no `{a}`"
+        pair a b
+      samePairs : Same Unit) (one, two) |>.run' {}
+
+def constantsOf (mod : Name) : IO (HashMap Name ConstantInfo) := do
+  let (data, _) ← readModuleData (← findOLean mod)
+  return data.constNames.zip data.constants |>.foldl (fun all (n, c) => all.insert n c) {}
+
 /-! ### Reading -/
 
 structure In where
@@ -486,15 +590,6 @@ def isClaim (env : Kernel.Environment) (n : Name) : IO Bool := do
   let value := .lam `r (mkConst `Spec.Required) (.app (mkConst p.name) (.bvar 0)) .default
   return (← add env (.thmDecl { name := `Mantis.claim, levelParams := [], type := p.type, value })) matches .ok _
 
-/-- A declaration `root.x` hides a constant `x` of the library from text that stands in the namespace `root` and
-opens the namespaces `opened`. The first pair of such names. -/
-def clash (env : Kernel.Environment) (names : List Name) (root : Name) (opened : List Name) : Option (Name × Name) :=
-  names.findSome? fun n => do
-    if n.isInternal || !root.isPrefixOf n || n == root then none else
-    let short := n.replacePrefix root .anonymous
-    let found ← (.anonymous :: opened).map (· ++ short) |>.find? fun m => (env.find? m).isSome
-    return (n, found)
-
 def judgeSpec (env : Kernel.Environment) (rules : Rules) : J (List Name) := do
   discard <| required env
   let ((), names) := (closure env false `Spec.Required).run {}
@@ -603,16 +698,16 @@ def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
   match args with
   | "export" :: mod :: root :: wanted => Gate.dump mod.toName root.toName (wanted.map String.toName); return 0
-  | "clash" :: mod :: root :: opened =>
-    let (_, all) ← own mod.toName mod.toName {} {}
-    let (data, _) ← readModuleData (← findOLean mod.toName)
-    let env ← importModules data.imports {} (trustLevel := 0) (loadExts := false) (level := .private)
-    if let some (n, m) := clash env.toKernelEnv (all.toList.map (·.1)) root.toName (opened.map String.toName) then
-      IO.println s!"`{n}` has the name of `{m}`, which Lean or a library defines."
+  | ["same", one, two] =>
+    let wanted := (← (← IO.getStdin).readToEnd).splitOn "\n" |>.filterMap fun l =>
+      match l.splitOn " " with
+      | [a, b] => some (a.toName, b.toName)
+      | _ => none
+    if let .error e := same (← constantsOf one.toName) (← constantsOf two.toName) wanted then IO.println e
     return 0
   | ["judge"] => judgeMain false none
   | ["judge", path] => judgeMain false (some path)
   | ["judge-spec"] => judgeMain true none
-  | _ => IO.eprintln "usage: export MODULE ROOT [NAME ...] | clash MODULE ROOT [OPENED ...] | judge [EXPORT] | judge-spec"; return 2
+  | _ => IO.eprintln "usage: export MODULE ROOT [NAME ...] | same MODULE MODULE | judge [EXPORT] | judge-spec"; return 2
 
 end Gate

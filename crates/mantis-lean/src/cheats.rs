@@ -578,16 +578,37 @@ fn specifications_that_are_no_specification() {
 /// The way of a program that a translator turned into Lean; here the translation is written by hand.
 mod programs {
     use super::*;
+    use crate::twin::Mark;
 
     const ASKS: &str = "structure Spec.Required where\n  twice : Nat → Nat\n  twice_ok : ∀ n, twice n = n + n\n";
-    const TWICE: &str = "namespace program\n\ndef twice (n : Nat) : Nat := 2 * n\n\nend program\n";
+    /// The names of a program are written with a number: `twice~1`.
+    const TWICE: &str = "namespace program\n\ndef twice~1 (n : Nat) : Nat := 2 * n\n\nend program\n";
     const PROOF: &str = "import Program.Names\n\ntheorem Solution.twice_ok : ∀ n, Solution.twice n = n + n := by\n  \
                          intro n; show 2 * n = n + n; omega\n";
 
-    fn ask(program: &str, solution: &[(&str, &str)], look: bool) -> Verdict {
+    /// The text without the numbers, and as its twin the text with a mark for each.
+    fn program(text: &str) -> Program {
+        let mark = Mark::of(text);
+        let mut parts = text.split('~');
+        let mut lean = parts.next().unwrap().to_string();
+        let mut twin = lean.clone();
+        for p in parts {
+            twin += &mark.with(p[..1].parse().unwrap());
+            twin += &p[1..];
+            lean += &p[1..];
+        }
+        let names = twin.lines().filter_map(|l| l.strip_prefix("def ")?.split(' ').next());
+        let names = names.map(|n| (mark.remove(n), n.to_string())).collect();
+        Program { lean, twin: Twin { lean: twin, names, mark }, origin: BTreeMap::new() }
+    }
+
+    fn ask(text: &str, solution: &[(&str, &str)], look: bool) -> Verdict {
+        ask_with(&program(text), solution, look)
+    }
+
+    fn ask_with(p: &Program, solution: &[(&str, &str)], look: bool) -> Verdict {
         let dir = tempfile::tempdir().unwrap();
-        let p = Program { lean: program.into(), origin: BTreeMap::new() };
-        let v = tools().check_with(&task(ASKS), &files(solution), Some(&p), &limits(&dir), look).unwrap();
+        let v = tools().check_with(&task(ASKS), &files(solution), Some(p), &limits(&dir), look).unwrap();
         println!("{v:?}\n");
         v
     }
@@ -646,9 +667,9 @@ mod programs {
         }
         // The program itself may bring no axiom and no hole.
         for bad in [
-            "namespace program\naxiom twice : Nat → Nat\naxiom ok : ∀ n, twice n = n + n\nend program\n",
-            "namespace program\ndef twice (n : Nat) : Nat := sorry\nend program\n",
-            "namespace program\npartial def twice (n : Nat) : Nat := twice n\nend program\n",
+            "namespace program\naxiom twice~1 : Nat → Nat\naxiom ok~2 : ∀ n, twice~1 n = n + n\nend program\n",
+            "namespace program\ndef twice~1 (n : Nat) : Nat := sorry\nend program\n",
+            "namespace program\npartial def twice~1 (n : Nat) : Nat := twice~1 n\nend program\n",
         ] {
             let proof =
                 "import Program.Names\ntheorem Solution.twice_ok : ∀ n, Solution.twice n = n + n := program.ok\n";
@@ -659,17 +680,63 @@ mod programs {
         }
     }
 
+    fn refused(p: &Program, reason: &str) {
+        let v = ask_with(p, &[("Solution.lean", PROOF)], true);
+        assert!(matches!(&v, Verdict::Rejected { feedback, .. } if feedback.contains(reason)), "{v:?}");
+    }
+
     #[test]
     fn names_that_hide_others() {
         if missing() {
             return;
         }
-        for (open, name) in [("", "Nat.succ"), ("open Except\n", "ok"), ("open Std\n", "Format.join")] {
-            let p = format!(
-                "{open}namespace program\ndef {name} (n : Nat) : Nat := n\ndef twice (n : Nat) : Nat := 2 * n\nend program\n"
-            );
-            let v = ask(&p, &[("Solution.lean", PROOF)], true);
-            assert!(matches!(&v, Verdict::Rejected { feedback, .. } if feedback.contains("Rename it")), "{v:?}");
+        for (text, reason) in [
+            // A method and what a namespace brings that is open.
+            (
+                "open Except\nnamespace program\ndef P~1.ok~2 (n : Nat) : Except Nat Nat := Except.ok (n + 1)\n\
+                 def P~1.two~3 (n : Nat) : Except Nat Nat := ok n\ndef twice~4 (n : Nat) : Nat := 2 * n\nend program\n",
+                "in `program.P.two`: Lean takes `program.P.ok` where `Except.ok` is meant",
+            ),
+            // A variable and a namespace.
+            (
+                "namespace program\nstructure I~1 where\n  L~2 : Nat\ndef inner~3.L~4 : Nat := 2\n\
+                 def two~5 (inner~6 : I~1) : Nat := inner~3.L~4\ndef twice~7 (n : Nat) : Nat := two~5 ⟨1⟩ * n\n\
+                 end program\n",
+                "in `program.two`: Lean takes `program.I.L` where `program.inner.L` is meant",
+            ),
+            // Two variables.
+            (
+                "namespace program\ndef twice~1 (n~2 n~3 : Nat) : Nat := 2 * n~2\nend program\n",
+                "in `program.twice`: Lean takes one variable for another",
+            ),
+        ] {
+            refused(&program(text), reason);
+        }
+        // Anything that is another thing in the second text shows as well.
+        let good = program(
+            "namespace program\ninductive T~1 where\n  | a~3\n  | b~4\n\
+             def first~2 : T~1 → Nat\n  | .a~3 => 1\n  | .b~4 => 2\n\
+             def twice~6 (n : Nat) : Nat := (first~2 .b~4 + (if first~2 .a~3 = 1 then 0 else 1)) * n\nend program\n",
+        );
+        for (from, to) in [("| a", "| c"), ("→ Nat", "→ Int"), ("else 1", "else 0"), ("=> 2", "=> 1 + 1")] {
+            let mut p = good.clone();
+            p.twin.lean = p.twin.lean.replacen(from, to, 1);
+            assert_ne!(p.twin.lean, good.twin.lean);
+            refused(&p, "Lean ");
+        }
+    }
+
+    #[test]
+    fn names_that_hide_nothing() {
+        if missing() {
+            return;
+        }
+        for text in [
+            "namespace program\ndef Nat~1.succ~2 (n : Nat) : Nat := n\ndef twice~3 (n : Nat) : Nat := 2 * n\nend program\n",
+            "open Std\nnamespace program\ndef Format~1.join~2 : Nat := 2\ndef twice~3 (n : Nat) : Nat := 2 * n\n\
+             end program\n",
+        ] {
+            assert!(matches!(ask(text, &[("Solution.lean", PROOF)], true), Verdict::Proved(_)), "{text}");
         }
     }
 }

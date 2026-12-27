@@ -13,6 +13,7 @@ use crate::messages::{self, Message};
 use crate::options::Options;
 use crate::text::{self, Modules, Refusal};
 use crate::toolchain::{self, Kind, Second, Toolchain};
+use crate::twin::Twin;
 
 const GATE: &str = include_str!("../lean/Gate.lean");
 /// What differs between versions of Lean. The first that compiles is the right one.
@@ -58,6 +59,7 @@ pub struct Setup {
 pub struct Program {
     /// The module `Program`. Its declarations stand in the namespace `program`.
     pub lean: String,
+    pub twin: Twin,
     /// What it was made from and by, for the evidence.
     pub origin: BTreeMap<String, String>,
 }
@@ -75,7 +77,12 @@ pub struct Tools {
     fuzz: OnceLock<Result<(PathBuf, String), Failure>>,
     trusted: OnceLock<Result<Vec<Trusted>, String>>,
     specs: Mutex<BTreeMap<String, Arc<Spec>>>,
+    /// The last programs, by their texts.
+    programs: Mutex<Vec<(String, Given)>>,
 }
+
+/// How many programs are kept. An agent asks about the same one many times.
+const PROGRAMS: usize = 6;
 
 /// A specification that Lean has accepted.
 #[derive(Clone)]
@@ -99,6 +106,14 @@ struct Given {
     files: BTreeMap<String, String>,
     origin: BTreeMap<String, String>,
     export: Arc<Vec<u8>>,
+    /// Goes when nobody uses the program any more.
+    folder: Arc<tempfile::TempDir>,
+}
+
+impl Given {
+    fn compiled(&self) -> PathBuf {
+        self.folder.path().join("to")
+    }
 }
 
 /// A field of `Spec.Required`.
@@ -185,6 +200,7 @@ impl Tools {
             fuzz: OnceLock::new(),
             trusted: OnceLock::new(),
             specs: Mutex::new(BTreeMap::new()),
+            programs: Mutex::new(Vec::new()),
         };
         let dir = tools.gate_folder();
         for (name, text) in OWN {
@@ -495,6 +511,28 @@ impl Tools {
         for f in spec.fields.iter().filter(|f| !f.proof) {
             names += &format!("def Solution.{0} := @program.{0}\n", f.name);
         }
+        let key = sha256([&*program.lean, "\0", &program.twin.lean, "\0", &names].concat().as_bytes());
+        let kept =
+            self.programs.lock().ok().and_then(|all| all.iter().find(|(k, _)| *k == key).map(|(_, g)| g.clone()));
+        let given = match kept {
+            Some(g) => Given { origin: program.origin.clone(), ..g },
+            None => {
+                let g = self.compile_program(spec, program, names, limits)?;
+                if let Ok(mut all) = self.programs.lock() {
+                    all.push((key, g.clone()));
+                    let more = all.len().saturating_sub(PROGRAMS);
+                    all.drain(..more);
+                }
+                g
+            }
+        };
+        let mut with = spec.clone();
+        with.compiled.push(given.compiled());
+        with.program = Some(given);
+        Ok(with)
+    }
+
+    fn compile_program(&self, spec: &Spec, program: &Program, names: String, limits: &Limits) -> Result<Given, Stop> {
         let files: BTreeMap<String, String> =
             [("Program.lean".to_string(), program.lean.clone()), ("Program/Names.lean".to_string(), names)].into();
         // `Names` stands above `Program`, so the order is given here and not found.
@@ -510,50 +548,86 @@ impl Tools {
             ],
             outside: outside.into_iter().collect(),
         };
-        let dir = tempfile::Builder::new()
-            .prefix("program-")
-            .tempdir_in(&limits.work)
-            .map_err(|e| Failure(format!("{}: {e}", limits.work.display())))?
-            .keep();
-        let (source, compiled) = (dir.join("from"), dir.join("to"));
-        for (path, content) in &files {
-            write(&source.join(path), content)?;
+        let mut given = Given {
+            modules: Arc::new(modules),
+            files,
+            origin: program.origin.clone(),
+            export: Arc::default(),
+            folder: Arc::new(self.program_folder()?),
+        };
+        let (source, compiled) = (given.folder.path().join("from"), given.compiled());
+        for (path, content) in &given.files {
+            // Without comments, as everything else, so that a word that was passed over in one is not there at all.
+            write(&source.join(path), &text::without_comments(content))?;
         }
-        if let Err((m, why)) = self.compile(&source, &compiled, &spec.see(), &modules, limits)? {
+        if let Err((m, why)) = self.compile(&source, &compiled, &spec.see(), &given.modules, limits)? {
             let mut text = messages::errors(&m, &why, 4000);
             if m.iter().any(|m| m.is_error() && m.path == "Program/Names.lean") {
                 let names: Vec<&str> = spec.fields.iter().filter(|f| !f.proof).map(|f| &*f.name).collect();
                 text += &format!("\nThe program has to define: {}.", names.join(", "));
+            } else if self.compile_twin(&program.twin, limits)?.1.is_ok() {
+                text += "\nWith other names in the program Lean accepts it. So a name in the program hides one that the \
+                         translation uses: that of a variable, a function, a type, a field or a module. Rename it.";
             }
             return Err(rejected("Lean accepts the translated program", "there are errors", text));
+        }
+        if let Err(why) = self.unmistakable("Program", &compiled, &program.twin, limits)? {
+            return Err(rejected("Lean takes every name in the program for what it is", "it does not", why));
         }
         let job = self.program("Main.lean", &[&compiled], &["export", "Program.Names", "Program"], limits);
         let done = self.start(&job)?;
         if !done.ok() {
             return Err(Failure(self.broke("the export of the translated program", &job, &done)).into());
         }
-        let opened = opened(&program.lean);
-        let mut args = vec!["clash", "Program", "program"];
-        args.extend(opened.iter().map(|s| &**s));
-        let job = self.program("Main.lean", &[&compiled], &args, limits);
-        let clash = self.start(&job)?;
-        if !clash.ok() {
-            return Err(Failure(self.broke("the look for names that hide others", &job, &clash)).into());
+        given.export = Arc::new(done.stdout);
+        Ok(given)
+    }
+
+    /// Compiles the second text in a folder of its own.
+    fn compile_twin(&self, twin: &Twin, limits: &Limits) -> Result<(tempfile::TempDir, Compiled), Failure> {
+        let dir = self.program_folder()?;
+        write(&dir.path().join("from/Twin.lean"), &text::without_comments(&twin.lean))?;
+        let order = vec![("Twin".to_string(), "Twin.lean".to_string())];
+        let modules = Modules { order, outside: BTreeSet::new() };
+        let done = self.compile(&dir.path().join("from"), &dir.path().join("to"), &[], &modules, limits)?;
+        Ok((dir, done))
+    }
+
+    /// Whether Lean takes every name in the module, which is compiled in `folder`, for what the translator meant. The
+    /// inner error is about the program.
+    fn unmistakable(
+        &self,
+        module: &str,
+        folder: &Path,
+        twin: &Twin,
+        limits: &Limits,
+    ) -> Result<Result<(), String>, Failure> {
+        let no = |text: String| {
+            Ok(Err(format!("{}\nGive one of them another name in the program.", twin.mark.remove(&text).trim_end())))
+        };
+        let (dir, compiled) = self.compile_twin(twin, limits)?;
+        if let Err((m, why)) = compiled {
+            let text = messages::errors(&m, &why, 2000);
+            return no(format!("Lean does not accept the program when its names are other ones:\n{text}"));
         }
-        let clash = String::from_utf8_lossy(&clash.stdout).trim().to_string();
-        if !clash.is_empty() {
-            let why = format!("{clash} The translation would mean something else than the program. Rename it.");
-            return Err(rejected("the names in the program", "one of them hides another", why));
+        let see = [folder, &dir.path().join("to")];
+        let mut job = self.program("Main.lean", &see, &["same", module, "Twin"], limits);
+        for (a, b) in &twin.names {
+            job.stdin.extend(format!("program.{a} program.{b}\n").into_bytes());
         }
-        let mut with = spec.clone();
-        with.compiled.push(compiled);
-        with.program = Some(Given {
-            modules: Arc::new(modules),
-            files,
-            origin: program.origin.clone(),
-            export: Arc::new(done.stdout),
-        });
-        Ok(with)
+        let done = self.start(&job)?;
+        if !done.ok() {
+            return Err(Failure(self.broke("the comparison of two translations", &job, &done)));
+        }
+        let said = String::from_utf8_lossy(&done.stdout).trim().to_string();
+        if said.is_empty() { Ok(Ok(())) } else { no(said) }
+    }
+
+    fn program_folder(&self) -> Result<tempfile::TempDir, Failure> {
+        tempfile::Builder::new()
+            .prefix("program-")
+            .tempdir_in(self.folder.path())
+            .map_err(|e| Failure(format!("no folder for temporary files: {e}")))
     }
 
     /// The candidate as Lean is to see it: looked at, without comments, in order.
@@ -871,19 +945,6 @@ fn tops(dir: &Path) -> Vec<String> {
         if e.path().is_dir() { Some(name) } else { name.strip_suffix(".olean").map(String::from) }
     });
     names.collect::<BTreeSet<String>>().into_iter().collect()
-}
-
-/// The namespaces that a translated program opens, with those that are reached through one before.
-fn opened(lean: &str) -> Vec<String> {
-    let mut all: Vec<String> = Vec::new();
-    for l in lean.lines().filter_map(|l| l.strip_prefix("open ")) {
-        for name in l.split_whitespace() {
-            let below: Vec<String> = all.iter().map(|o| format!("{o}.{name}")).collect();
-            all.push(name.into());
-            all.extend(below);
-        }
-    }
-    all
 }
 
 #[cfg(test)]

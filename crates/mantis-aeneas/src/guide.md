@@ -25,4 +25,4 @@ end Spec
 - `x.val` is the number that a machine number stands for, a `Nat` or an `Int`. Write what is right about these numbers.
 - Types that the program defines itself cannot be named in the specification. Keep them inside, and let the functions
   that are asked for take and return the types above.
-- A name must not be one that Lean or Aeneas has at the top level, such as `max` or `id`.
+- A function can have any name but those that the translation itself uses, such as `ok`, `fail`, `massert` and `lift`.
