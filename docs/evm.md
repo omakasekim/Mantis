@@ -127,6 +127,11 @@ sentence about it.
 - The tests compare the reading of each instruction with revm on thousands of random programs and on corner values,
   and change bytes of right code, or words of its specification, to see that it is refused, or that revm agrees that
   it is still right.
+- An expression has to mean the same wherever it stands: before the call and after it, at each arrival at a loop, for
+  z3, and for a run in revm. It is translated in one place for all of them, and four read the result: what simplifies
+  terms, what finds their values, what writes them down for z3, and what adds facts about them. The tests give every
+  operator and every name a value once more, straight from the text and in the plainest way, and compare all four with
+  it, where a number could go over an end and in expressions made at random.
 - A false fact among those that are added to a question would make it easy to prove anything. For the examples and calls
   that are made up, the tests look whether every such fact is true of the values of the run that really happens.
 - The evidence has every question z3 was asked. `check.sh` asks them again, with z3 alone. This repeats the solver's

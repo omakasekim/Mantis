@@ -16,6 +16,8 @@ mod fuzz;
 pub mod lang;
 pub mod op;
 #[cfg(test)]
+mod readings;
+#[cfg(test)]
 mod real_runs;
 pub mod rng;
 pub mod run;

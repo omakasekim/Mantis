@@ -144,6 +144,44 @@ fn on_each_other(p: &Part) -> Vec<String> {
     out
 }
 
+/// The terms with everything put in that these values fix, so that only what is not known remains.
+pub fn put_in(p: &Part, m: &Model, terms: &[T]) -> Vec<T> {
+    let a = p.a;
+    let mut e = Eval::new(a, &p.spec.defs, m);
+    let mut few = FEW;
+    let terms: Vec<T> = terms.iter().map(|t| one_by_one(a, *t, &mut e, &mut few)).collect();
+    let mut known = HashMap::new();
+    for t in a.reachable(&terms).into_iter().filter(|t| a.ground(*t)) {
+        if let Node::Keccak(parts) = &*a.node(t) {
+            // Made anew from its parts, so that it stays known of what it is the hash.
+            let parts: Option<Vec<T>> = parts.iter().map(|x| e.bv(*x).ok().map(|v| a.big(v, a.width(*x)))).collect();
+            known.extend(parts.map(|v| (t, a.keccak(&v))));
+            continue;
+        }
+        match e.val(t) {
+            Ok(Val::Bv(v)) => _ = known.insert(t, a.big(v, a.width(t))),
+            Ok(Val::Bool(b)) => _ = known.insert(t, a.bool(b)),
+            _ => {}
+        }
+    }
+    terms.iter().map(|t| a.replace(*t, &mut known, &[])).collect()
+}
+
+/// The term with a statement for each value in place of one about a few of them, such as the elements of a list.
+/// There can be `few` more of these.
+fn one_by_one(a: &Arena, t: T, e: &mut Eval, few: &mut usize) -> T {
+    let mut with = HashMap::new();
+    for x in a.reachable(&[t]).into_iter().filter(|x| a.ground(*x)) {
+        let Node::Forall(level, w, body) = &*a.node(x) else { continue };
+        let Some(values) = e.range(*level, *w, *body).filter(|v| v.len() <= *few) else { continue };
+        *few -= values.len();
+        let each = |v| one_by_one(a, a.instantiate(*body, &[(*level, a.big(v, *w))]), e, few);
+        let all: Vec<T> = values.into_iter().map(each).collect();
+        with.insert(x, a.and(&all));
+    }
+    if with.is_empty() { t } else { a.replace(t, &mut with, &[]) }
+}
+
 /// Everything here was translated once before, when the part was set up.
 fn broken(d: Diag) -> Failure {
     Failure(format!("the specification could be read only once: {}", d.msg))
@@ -251,46 +289,6 @@ impl<'x, 's, 'a> About<'x, 's, 'a> {
         Ok(out)
     }
 
-    /// The terms with everything put in that the call fixes, so that only the end is unknown.
-    fn put_in(&self, call: &MadeUp, terms: &[T]) -> Vec<T> {
-        let a = self.a;
-        let mut e = Eval::new(a, &self.p.spec.defs, &call.model);
-        let mut few = FEW;
-        let terms: Vec<T> = terms.iter().map(|t| self.one_by_one(*t, &mut e, &mut few)).collect();
-        let mut known = HashMap::new();
-        for t in a.reachable(&terms).into_iter().filter(|t| a.ground(*t)) {
-            if let Node::Keccak(parts) = &*a.node(t) {
-                // Made anew from its parts, so that it stays known of what it is the hash.
-                let parts: Option<Vec<T>> =
-                    parts.iter().map(|x| e.bv(*x).ok().map(|v| a.big(v, a.width(*x)))).collect();
-                known.extend(parts.map(|v| (t, a.keccak(&v))));
-                continue;
-            }
-            match e.val(t) {
-                Ok(Val::Bv(v)) => _ = known.insert(t, a.big(v, a.width(t))),
-                Ok(Val::Bool(b)) => _ = known.insert(t, a.bool(b)),
-                _ => {}
-            }
-        }
-        terms.iter().map(|t| a.replace(*t, &mut known, &[])).collect()
-    }
-
-    /// The term with a statement for each value in place of one about a few of them, such as the elements of a list.
-    /// There can be `few` more of these.
-    fn one_by_one(&self, t: T, e: &mut Eval, few: &mut usize) -> T {
-        let a = self.a;
-        let mut with = HashMap::new();
-        for x in a.reachable(&[t]).into_iter().filter(|x| a.ground(*x)) {
-            let Node::Forall(level, w, body) = &*a.node(x) else { continue };
-            let Some(values) = e.range(*level, *w, *body).filter(|v| v.len() <= *few) else { continue };
-            *few -= values.len();
-            let each = |v| self.one_by_one(a.instantiate(*body, &[(*level, a.big(v, *w))]), e, few);
-            let all: Vec<T> = values.into_iter().map(each).collect();
-            with.insert(x, a.and(&all));
-        }
-        if with.is_empty() { t } else { a.replace(t, &mut with, &[]) }
-    }
-
     /// Asks about one call after the other, until there is no time left.
     fn ask_each<X>(
         &self,
@@ -318,7 +316,7 @@ impl<'x, 's, 'a> About<'x, 's, 'a> {
         let slots = p.may_change();
         let terms: Vec<T> =
             all.iter().map(|x| x.1).chain(others.iter().copied()).chain(slots.iter().flatten().copied()).collect();
-        let mut terms = self.put_in(call, &terms);
+        let mut terms = put_in(p, &call.model, &terms);
         let slots = slots.map(|s| terms.split_off(all.len() + others.len()).into_iter().take(s.len()));
         let slots: Option<BTreeSet<T>> = slots.map(|s| s.collect());
         let others = terms.split_off(all.len());

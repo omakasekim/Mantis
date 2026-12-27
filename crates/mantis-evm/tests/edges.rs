@@ -46,6 +46,103 @@ fn refused(spec: &str, asm: &str, why: &str) {
     }
 }
 
+/// Of two words the result `r`: what it is, the program that gives it, and one that gives something else at an end.
+#[track_caller]
+fn of_two(ensures: &str, right: &str, wrong: &str) {
+    let spec = format!("function f(uint256 x, uint256 y) returns (uint256 r)\n  ensures {ensures}");
+    proved(&spec, &format!("{right} {RET}"));
+    refused(&spec, &format!("{wrong} {RET}"), "ensures 1");
+}
+
+#[test]
+fn operators() {
+    // Divided by zero it is zero, and not what was divided.
+    of_two("r == x / y", &format!("{Y} {X} DIV"), &format!("{Y} DUP1 ISZERO ADD {X} DIV"));
+    of_two("r == x % y", &format!("{Y} {X} MOD"), &format!("{Y} {Y} {X} DIV MUL {X} SUB"));
+    // Nothing is left of a word that is shifted by its length or more.
+    of_two("r == x >> y", &format!("{X} {Y} SHR"), &format!("{X} {Y} PUSH 255 AND SHR"));
+    // What goes over the end at the top is lost to the machine, and not to the specification.
+    of_two("r == wrap(x << 8)", &format!("{X} PUSH 8 SHL"), &format!("{X} PUSH 9 SHL"));
+    refused(
+        "function f(uint256 x) returns (uint256 r)\n  ensures r == x << 8",
+        &format!("{X} PUSH 8 SHL {RET}"),
+        "ensures 1",
+    );
+    of_two("r == wrap(x ** 2)", &format!("{X} DUP1 MUL"), &format!("{X} DUP1 ADD"));
+    refused(
+        "function f(uint256 x) returns (uint256 r)\n  ensures r == x ** 2",
+        &format!("{X} DUP1 MUL {RET}"),
+        "ensures 1",
+    );
+    of_two("r == min(x + 1, 2**256 - 1)", &format!("{X} PUSH 1 ADD DUP1 ISZERO SWAP1 SUB"), &format!("{X} PUSH 1 ADD"));
+    of_two("r == max(x - y, 0)", &format!("{Y} {X} SUB {Y} {X} LT ISZERO MUL"), &format!("{Y} {X} SUB"));
+    of_two("r == ~x", &format!("{X} NOT"), &format!("{X} PUSH0 SUB"));
+    of_two("r == wrap(x, 8)", &format!("{X} PUSH 255 AND"), &format!("{X} PUSH 127 AND"));
+    of_two("r == uint256(address(x))", &format!("{X} PUSH 96 SHL PUSH 96 SHR"), X);
+    // The largest number has no successor among the words.
+    of_two("r == sum(i in x..wrap(x + 1): 5)", &format!("{X} NOT ISZERO ISZERO PUSH 5 MUL"), "PUSH 5");
+    of_two("forall uint256 i: x <= i && i < x + 2 ==> i != r", &format!("{X} PUSH 2 ADD"), &format!("{X} PUSH 1 ADD"));
+    of_two("exists uint256 i: x <= i && i < x + 2 && i == r", X, &format!("{X} PUSH 1 ADD"));
+}
+
+#[test]
+fn numbers_with_a_sign() {
+    // The smallest one has no counterpart.
+    let minus = format!("{X} PUSH0 SUB {RET}");
+    let spec = "function f(int256 x) returns (int256 r)\n  ensures r == -x";
+    refused(spec, &minus, "ensures 1");
+    proved(
+        &format!("{spec}\n  reverts when x == -(2**255)"),
+        &format!("{X} DUP1 PUSH 1 PUSH 255 SHL EQ PUSH fail JUMPI PUSH0 SUB {RET} {FAIL}"),
+    );
+    let below = "function f(int256 x) returns (bool r)\n  ensures r <==> x < 0";
+    proved(below, &format!("PUSH0 {X} SLT {RET}"));
+    refused(below, &format!("PUSH0 {X} LT {RET}"), "ensures 1");
+    let large = "function f(uint256 x) returns (bool r)\n  ensures r <==> signed(x) < 0";
+    proved(large, &format!("{X} PUSH 255 SHR {RET}"));
+    refused(large, &format!("{X} PUSH 254 SHR ISZERO ISZERO {RET}"), "ensures 1");
+    // In a word a small number has its sign in all the bits above.
+    let (same, cut) = (format!("{X} {RET}"), format!("{X} PUSH8 0xffffffffffffffff AND {RET}"));
+    let wide = "function f(int64 x) returns (int256 r)\n  ensures r == x";
+    proved(wide, &same);
+    refused(wide, &cut, "ensures 1");
+    let small = "function f(int64 x) returns (int64 r)\n  ensures r == x";
+    proved(small, &same);
+    refused(small, &cut, "it returns (int64)");
+    let hash = "PUSH0 MSTORE PUSH0 PUSH 32 MSTORE PUSH 64 PUSH0 KECCAK256 SLOAD";
+    let key = "storage mapping(int64 => uint256) m at 0\nfunction f(int64 x) returns (uint256 r)\n  ensures r == m[x]";
+    proved(key, &format!("{X} {hash} {RET}"));
+    refused(key, &format!("{X} PUSH8 0xffffffffffffffff AND {hash} {RET}"), "ensures 1");
+}
+
+/// Beyond the last offset nothing begins again with the first one.
+#[test]
+fn offsets() {
+    let halves = format!("{X} CALLDATALOAD PUSH 128 SHR PUSH 128 SHL {X} PUSH 16 ADD CALLDATALOAD PUSH 128 SHR OR");
+    of_two("r == calldata.word(x)", &format!("{X} CALLDATALOAD"), &halves);
+    proved(
+        "function f(uint256 x) returns (uint256 r)\n  requires x < 2**255\n  ensures r == calldata.word(x)",
+        &format!("{halves} {RET}"),
+    );
+    // The last byte of the word before it, which begins far away for the first ones.
+    of_two(
+        "r == calldata.byte(x)",
+        &format!("{X} CALLDATALOAD PUSH 248 SHR"),
+        &format!("PUSH 31 {X} SUB CALLDATALOAD PUSH 255 AND"),
+    );
+    let ones = format!("PUSH0 NOT {RET}");
+    let returned = |what: &str| {
+        format!(
+            "entry e\n  requires calldata.word(0) >= 2**256 - 16\n  ensures returndata.word(calldata.word(0)) {what}"
+        )
+    };
+    proved(&returned("== 0"), &ones);
+    refused(&returned("!= 0"), &ones, "ensures 1");
+    let byte = "entry e\n  ensures returndata.byte(calldata.word(0)) == 255";
+    refused(byte, &ones, "ensures 1");
+    proved(&format!("{byte}\n  requires calldata.word(0) < 32"), &ones);
+}
+
 /// What lies behind the end of a list belongs to something else.
 #[test]
 fn elements_of_an_argument() {
@@ -131,4 +228,32 @@ fn fields_of_a_struct() {
     proved(spec, &code(1));
     refused(spec, &code(0), "only what");
     refused(spec, &code(2), "only what");
+}
+
+/// The same words are about another moment in `old`, and in the invariant of a loop in `entry`.
+#[test]
+fn moments() {
+    let spec = "storage uint256 n at 0\nfunction f(uint256 x) returns (uint256 r)\n  modifies n\n  \
+                ensures n == wrap(old(n) + x)\n  ensures r == old(n)";
+    let code = |last: &str| format!("PUSH0 SLOAD {X} DUP2 ADD PUSH0 SSTORE {last} {RET}");
+    proved(spec, &code(""));
+    refused(spec, &code("POP PUSH0 SLOAD"), "ensures 2");
+    // The loop begins after `n` was changed once already.
+    let spec = "storage uint256 n at 0\nfunction f(uint256 x) returns (uint256 r)\n  modifies n\n  \
+                ensures n == wrap(old(n) + 1 + wrap(x, 8))\n  ensures r == old(n)";
+    let code = |inv: &str| {
+        format!(
+            "PUSH0 SLOAD DUP1 PUSH 1 ADD PUSH0 SSTORE {X} PUSH 255 AND
+             x:
+               @invariant stack[1] == old(n) && stack[0] <= entry(stack[0]) && entry(stack[0]) == wrap(x, 8)
+               @invariant {inv}
+               @decreases stack[0]
+             DUP1 ISZERO PUSH e JUMPI PUSH0 SLOAD PUSH 1 ADD PUSH0 SSTORE PUSH 1 SWAP1 SUB PUSH x JUMP
+             e: POP {RET}"
+        )
+    };
+    proved(spec, &code("entry(n) == wrap(old(n) + 1) && n == wrap(entry(n) + entry(stack[0]) - stack[0])"));
+    refused(spec, &code("n == wrap(old(n) + entry(stack[0]) - stack[0])"), "holds at first");
+    // What is known of the moment before says nothing of this one.
+    refused(spec, &code("entry(n) == wrap(old(n) + 1)"), "ensures 1");
 }
