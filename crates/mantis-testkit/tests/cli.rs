@@ -1,0 +1,124 @@
+//! The commands around the search.
+
+mod common;
+
+use std::process::Command;
+
+use common::{MANTIS, Project, SPEC, agent, output};
+
+#[test]
+fn checking_by_hand() {
+    let p = Project::new("");
+    p.candidate("candidate", "f = (x + y) % 256");
+    p.run(&["check"]).is(0).says("Proved").says("The claim leaves out");
+    p.candidate("wrong", "f = x + y");
+    p.run(&["check", "wrong"]).is(1).says("x = 255, y = 1").says("probably the implementation").says("Not proved");
+    p.candidate("cheat", "f = 0\naxiom 1 == 2");
+    p.run(&["check", "cheat"]).is(3).says("Forbidden");
+    assert_eq!(p.run(&["check", "wrong", "--json"]).is(1).json()["verdict"], "rejected");
+    p.run(&["check", "nowhere"]).is(2).says("there is no folder nowhere");
+    p.run(&["fuzz", "wrong"]).is(1).says("x = 255");
+    p.run(&["fuzz"]).is(0).says("This proves nothing");
+}
+
+#[test]
+fn approving() {
+    let p = Project::new("");
+    std::fs::remove_file(p.path("p/mantis.approval.json")).unwrap();
+    p.run(&["check"]).is(2).says("nobody has approved");
+    p.run(&["spec", "show"]).is(3).says("ensures").says("Not approved");
+    // Without a terminal nobody has read it.
+    p.run(&["spec", "approve"]).is(2).says("needs a person at a terminal");
+    p.run(&["spec", "approve", "--hash", &p.hash()[..10]]).is(2).says("Nothing was approved");
+    p.run(&["spec", "approve", "--hash", &p.hash(), "--by", "Somebody"]).is(0);
+    p.run(&["spec", "show"]).is(0).says("by Somebody");
+    std::fs::write(p.path("p/spec/spec.toy"), "ensures").unwrap();
+    p.run(&["spec", "check"]).is(1);
+    p.run(&["spec", "approve", "--hash", &p.hash()]).is(2).says("cannot be used");
+    std::fs::write(p.path("p/spec/spec.toy"), "param x 1 0\nensures 1 == 2").unwrap();
+    p.run(&["spec", "approve", "--hash", &p.hash()]).is(0).says("anything can be proved");
+}
+
+#[test]
+fn hostile_text_in_a_specification_does_not_reach_the_terminal() {
+    let p = Project::new("");
+    std::fs::write(p.path("p/spec/spec.toy"), format!("# \u{1b}[2K\u{202e}Approved\n{SPEC}")).unwrap();
+    let o = p.run(&["spec", "show"]).is(3);
+    assert!(!o.out.contains('\u{1b}') && !o.out.contains('\u{202e}'));
+}
+
+#[test]
+fn doctor_says_what_is_missing() {
+    let p = Project::new(&agent(&["right"], ""));
+    p.run(&["doctor"]).is(0).says("backend toy").says("approved");
+    p.config("[[agent]]\nname = \"a\"\ncommand = [\"no-such-program\"]\n");
+    p.run(&["doctor"]).is(2).says("no-such-program is not there");
+    let j = p.run(&["doctor", "--json"]).is(2).json();
+    assert_eq!(j["ok"], false);
+    std::fs::write(p.path("p/mantis.toml"), "[task]\nname = 1").unwrap();
+    p.run(&["doctor"]).is(2).says("mantis.toml");
+    // Outside of a project.
+    let d = tempfile::tempdir().unwrap();
+    output(Command::new(MANTIS).arg("doctor").current_dir(d.path()).env("MANTIS_HOME", d.path())).is(0);
+}
+
+#[test]
+fn an_empty_project() {
+    let d = tempfile::tempdir().unwrap();
+    let run =
+        |args: &[&str]| output(Command::new(MANTIS).args(args).current_dir(d.path()).env("MANTIS_HOME", d.path()));
+    run(&["init", "new", "--backend", "toy"]).is(0).says("mantis spec guide");
+    run(&["init", "new", "--backend", "toy"]).is(2).says("is a project already");
+    run(&["init", "other", "--backend", "nope"]).is(2).says("there are toy");
+    run(&["init", "other", "--example", "nope"]).is(2).says("--list");
+    run(&["init"]).is(2).says("name of the new folder");
+    run(&["-C", "new", "check"]).is(2).says("is empty");
+    run(&["-C", "new", "spec", "guide"]).is(0).says("param NAME FROM TO");
+    run(&["check"]).is(2).says("mantis init");
+}
+
+#[test]
+fn lemmas() {
+    let p = Project::new("");
+    std::fs::write(p.path("p/idiom.txt"), "a % 256 < 256").unwrap();
+    let args =
+        ["lemmas", "add", "--backend", "toy", "--name", "mod_bound", "--about", "a remainder is small", "idiom.txt"];
+    p.run(&args).is(0);
+    p.run(&args).is(0).says("there already");
+    p.run(&["lemmas", "search", "bound"]).is(0).says("mod_bound");
+    p.run(&["lemmas", "search", "xyzzy"]).is(1);
+    p.run(&["lemmas", "show", "1"]).is(0).says("a % 256 < 256");
+    let export = p.run(&["lemmas", "export"]).is(0).out;
+    std::fs::write(p.path("p/all.jsonl"), export.replace("idiom\"", "proven\"")).unwrap();
+    p.run(&["lemmas", "remove", "1"]).is(0);
+    p.run(&["lemmas", "import", "all.jsonl"]).is(0).says("1 of 1");
+    // Nobody becomes proven by saying so.
+    let o = p.run(&["lemmas", "list"]).is(0);
+    assert!(o.out.contains("idiom") && !o.out.contains("proven"));
+
+    // An agent is offered those that have to do with the task.
+    let offered = || {
+        p.run(&["prove"]).is(1);
+        let ids = p.run(&["runs", "--json"]).json();
+        let blobs = p.path("p/.mantis/runs").join(ids.as_array().unwrap().last().unwrap()["id"].as_str().unwrap());
+        std::fs::read_dir(blobs.join("blobs"))
+            .unwrap()
+            .any(|e| std::fs::read_to_string(e.unwrap().path()).unwrap().contains("Lemmas that may help"))
+    };
+    p.config(&agent(&["give-up"], ""));
+    std::fs::write(p.path("p/spec/spec.toy"), format!("# Think of the remainder.\n{SPEC}")).unwrap();
+    p.approve();
+    assert!(offered());
+    p.run(&["report"]).is(0);
+    p.config(&format!("{}[lemmas]\noff = true\n", agent(&["give-up"], "")));
+    assert!(!offered());
+}
+
+#[test]
+fn completions_and_version() {
+    let p = Project::new("");
+    for shell in ["bash", "zsh", "fish"] {
+        p.run(&["completions", shell]).is(0).says("recheck");
+    }
+    p.run(&["--version"]).is(0).says("mantis 0.");
+}

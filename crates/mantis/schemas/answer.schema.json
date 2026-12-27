@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The answer of an agent with format = \"json\"",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "files": {
+      "type": "object",
+      "description": "Every file of the candidate, path to complete text. Paths are relative, with / between the parts, of the characters A-Z a-z 0-9 . _ - and no part begins with a dot.",
+      "additionalProperties": { "type": "string" }
+    },
+    "keep": {
+      "type": "array",
+      "description": "Files that stay exactly as they were in the last candidate of this branch.",
+      "items": { "type": "string" }
+    },
+    "fault": {
+      "type": ["object", "null"],
+      "description": "After a counterexample: who is wrong. \"specification\" calls a person and ends the branch.",
+      "additionalProperties": false,
+      "required": ["side"],
+      "properties": {
+        "side": { "enum": ["implementation", "proof", "specification"] },
+        "reason": { "type": "string" }
+      }
+    },
+    "give_up": {
+      "type": ["string", "null"],
+      "description": "Why the agent sees no way. Ends the branch."
+    },
+    "tokens": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Tokens used for this answer. Counts only if it is more than Mantis estimates."
+    }
+  }
+}

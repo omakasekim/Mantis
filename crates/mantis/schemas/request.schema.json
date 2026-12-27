@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "What an agent with format = \"json\" gets, as one line",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["mantis", "kind", "task", "branch", "attempt", "prompt"],
+  "properties": {
+    "mantis": { "const": 1, "description": "The version of this form." },
+    "kind": {
+      "enum": ["prove", "draft"],
+      "description": "\"prove\": a candidate is wanted. \"draft\": the files of a specification are wanted, for a person to approve."
+    },
+    "task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "backend", "spec", "notes"],
+      "properties": {
+        "name": { "type": "string" },
+        "backend": { "type": "string" },
+        "spec": {
+          "type": "object",
+          "description": "The approved specification, path to text. Empty in a draft.",
+          "additionalProperties": { "type": "string" }
+        },
+        "notes": { "type": "string" }
+      }
+    },
+    "branch": { "type": "integer", "minimum": 0 },
+    "attempt": { "type": "integer", "minimum": 1 },
+    "prompt": {
+      "type": "string",
+      "description": "Everything in words: the task, the rules, what was wrong with the last answer, and how to answer."
+    }
+  }
+}

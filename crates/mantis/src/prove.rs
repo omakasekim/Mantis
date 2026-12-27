@@ -45,6 +45,8 @@ pub struct Branch {
     pub step: Step,
     pub attempts: u32,
     pub tokens: u64,
+    /// Of the last prompt.
+    asked: u64,
     /// How often each obligation was open.
     pub fails: BTreeMap<String, u32>,
     pub agent_fails: u32,
@@ -96,18 +98,25 @@ impl State {
                 if *acknowledged {
                     self.acknowledged = self.alarms.len();
                 }
-                self.ended = None;
+                // After a crash or ctrl+c all is as it was. Only somebody who resumes a run that had come to its end
+                // wants its branches to try again.
+                let over = self.ended.take().is_some();
                 for b in &mut self.branches {
-                    let keep = matches!(b.ended, Some((Why::Alarm, _))) && !acknowledged;
-                    if !keep {
-                        b.ended = None;
+                    let again = if matches!(b.ended, Some((Why::Alarm, _))) { *acknowledged } else { over };
+                    if again && b.ended.take().is_some() {
+                        (b.agent_fails, b.repeats) = (0, 0);
                     }
-                    (b.agent_fails, b.repeats) = (0, 0);
+                    if matches!(b.step, Step::Asked(_)) {
+                        // It is sent once more, and paid for once more.
+                        b.tokens += b.asked;
+                        self.tokens += b.asked;
+                    }
                 }
             }
             Event::Asked { branch, attempt, prompt, tokens } if *branch < known => {
                 let b = &mut self.branches[*branch];
                 b.attempts = *attempt;
+                b.asked = *tokens;
                 b.tokens += tokens;
                 self.tokens += tokens;
                 b.step = Step::Asked(prompt.clone());
@@ -274,9 +283,10 @@ pub enum Finish {
 
 /// A name for a new run that sorts by time.
 pub fn new_id() -> String {
-    let t: String = crate::util::iso(now_ms()).chars().filter(char::is_ascii_digit).collect();
+    let now = now_ms();
+    let t: String = crate::util::iso(now).chars().filter(char::is_ascii_digit).collect();
     let noise = mantis_core::sha256(format!("{}{:?}", std::process::id(), std::time::Instant::now()).as_bytes());
-    format!("{}-{}-{}", &t[..8], &t[8..], &noise[..4])
+    format!("{}-{}{:03}-{}", &t[..8], &t[8..], now % 1000, &noise[..4])
 }
 
 struct Work<'a> {

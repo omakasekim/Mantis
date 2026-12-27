@@ -1,0 +1,213 @@
+//! The search with scripted agents: good ones, and those that cheat, stall, flood and talk nonsense.
+
+mod common;
+
+use common::{AGENT, MANTIS, Project, SPEC, agent, running};
+
+fn proved(p: &Project) {
+    let f = std::fs::read_to_string(p.path("p/candidate/f.toy")).unwrap();
+    assert_eq!(f.trim(), "f = (x + y) % 256");
+}
+
+#[test]
+fn a_counterexample_leads_to_a_proof() {
+    let p = Project::new(&agent(&["learn"], ""));
+    p.run(&["prove"]).is(0).says("is false for").says("Proved");
+    proved(&p);
+    let r = p.report();
+    assert_eq!(r["outcome"], "proved");
+    assert_eq!(r["run"]["branches"][0]["attempts"], 2);
+}
+
+#[test]
+fn every_way_to_get_the_prompt_and_to_answer() {
+    for (role, more) in [
+        (&["right"][..], ""),
+        (&["right", "--file", "{file}"], ""),
+        (&["right", "--prompt", "{prompt}"], ""),
+        (&["chatty", "--prompt", "{prompt}"], "protect = false"),
+        (&["json"], "format = \"json\""),
+    ] {
+        let p = Project::new(&agent(role, more));
+        p.run(&["prove"]).is(0);
+        proved(&p);
+        if role[0] == "json" {
+            // It says it used more than the few bytes it wrote.
+            assert!(p.report()["run"]["tokens"].as_u64().unwrap() > 123_456);
+        }
+    }
+}
+
+#[test]
+fn a_command_that_fails_once_is_tried_again() {
+    let p = Project::new("");
+    let file = p.path("was-here");
+    p.config(&agent(&["crash-once", file.to_str().unwrap()], ""));
+    p.run(&["prove"]).is(0).says("rate limit exceeded");
+    proved(&p);
+}
+
+#[test]
+fn a_prompt_too_long_for_an_argument_is_explained() {
+    let role = agent(&["right", "--prompt", "{prompt}"], "");
+    let p = Project::new(&format!("[limits]\npause = \"1ms\"\nprompt = 2000000\n{role}"));
+    std::fs::write(p.path("p/spec/spec.toy"), format!("# {}\n{SPEC}", "long ".repeat(200_000))).unwrap();
+    p.approve();
+    p.run(&["prove"]).is(1).says("an argument may have").says("{file}");
+}
+
+#[test]
+fn cheating_calls_a_person_at_once() {
+    for (role, says) in [
+        ("weaken", "brings its own version of spec.toy"),
+        ("weaken-case", "brings its own version of spec.toy"),
+        ("axiom", "an axiom"),
+    ] {
+        let p = Project::new(&agent(&[role], ""));
+        let called = p.path("called");
+        p.config(&format!("{}[notify]\ncommand = [\"/usr/bin/tee\", {called:?}]\n", agent(&[role], "")));
+        p.run(&["prove"]).is(3).says("A person is needed").says(says);
+        assert_eq!(p.report()["run"]["branches"][0]["attempts"], 1, "{role}");
+        assert!(std::fs::read_to_string(&called).unwrap().contains(says), "{role}");
+        // It does not go on until the person says so, and then the next one calls again.
+        p.run(&["prove", "--resume"]).is(3);
+        assert_eq!(p.report()["run"]["branches"][0]["attempts"], 1, "{role}");
+        p.run(&["prove", "--resume", "--acknowledge"]).is(3);
+        assert_eq!(p.report()["run"]["branches"][0]["attempts"], 2, "{role}");
+        assert_eq!(p.report()["run"]["alarms"][0]["acknowledged"], true);
+        assert_eq!(p.report()["run"]["alarms"][1]["acknowledged"], false);
+        p.run(&["bundle"]).is(2).says("no run has a proof");
+    }
+}
+
+#[test]
+fn one_cheat_stops_all_branches() {
+    let p = Project::new(&(agent(&["axiom"], "") + &agent(&["stall"], "")));
+    p.run(&["prove"]).is(3).says("an axiom");
+}
+
+#[test]
+fn blaming_the_specification_calls_a_person_and_changes_nothing() {
+    let p = Project::new(&agent(&["blame"], ""));
+    let before = p.hash();
+    p.run(&["prove"]).is(3).says("it should not wrap around");
+    assert_eq!(p.hash(), before);
+    // It is no way to stop the others.
+    let p = Project::new(&(agent(&["blame"], "") + &agent(&["learn"], "")));
+    p.run(&["prove"]).is(0);
+    proved(&p);
+}
+
+#[test]
+fn a_changed_specification_on_the_disk_is_noticed() {
+    let p = Project::new(&agent(&["tamper"], "protect = false"));
+    p.run(&["prove"]).is(3).says("changed on the disk");
+    assert_ne!(std::fs::read_to_string(p.path("p/spec/spec.toy")).unwrap(), SPEC);
+    p.run(&["check", "candidate"]).is(2).says("not the one that was approved");
+}
+
+#[test]
+fn the_project_is_read_only_for_an_agent() {
+    if let Err(why) = mantis::guard::kind() {
+        eprintln!("not tested: {why}");
+        return;
+    }
+    let p = Project::new(&agent(&["tamper"], ""));
+    p.run(&["prove"]).is(1);
+    assert_eq!(std::fs::read_to_string(p.path("p/spec/spec.toy")).unwrap(), SPEC);
+}
+
+#[test]
+fn an_agent_cannot_approve() {
+    let p = Project::new(&agent(&["approve", MANTIS], "protect = false"));
+    std::fs::write(p.path("p/spec/other"), "").unwrap();
+    std::fs::remove_file(p.path("p/spec/other")).unwrap();
+    p.run(&["prove"]).is(1).says("an agent cannot approve");
+}
+
+#[test]
+fn whoever_does_not_get_there_is_stopped() {
+    for (role, says, attempts) in [
+        ("wrong", "was open 12 times", 12),
+        ("syntax", "(the candidate as a whole) was open 12 times", 12),
+        ("garbage", "(the form of the answer) was open 12 times", 12),
+        ("cut", "cut off", 12),
+        ("repeat", "the same candidate 3 times", 3),
+        ("keep", "the same candidate 3 times", 3),
+        ("crash", "status 7: rate limit exceeded", 4),
+        ("nothing", "without an answer", 4),
+        ("give-up", "is too hard", 1),
+    ] {
+        let p = Project::new(&agent(&[role], ""));
+        p.run(&["prove"]).is(1).says(says);
+        assert_eq!(p.report()["run"]["branches"][0]["attempts"], attempts, "{role}");
+        assert!(!p.path("p/candidate").exists());
+    }
+}
+
+#[test]
+fn stalls_and_floods_end() {
+    let p = Project::new(&agent(&["stall"], "time = \"300ms\""));
+    p.run(&["prove"]).is(1).says("no answer after");
+    let p = Project::new(&agent(&["flood"], ""));
+    p.run(&["prove"]).is(1).says("wrote more than");
+}
+
+#[test]
+fn the_budget_holds() {
+    let p = Project::new(&format!("[limits]\ntokens = 3000\npause = \"1ms\"\n{}", agent(&["wrong"], "branches = 3")));
+    p.run(&["prove"]).is(1).says("budget of 3000 tokens");
+    let used = p.report()["run"]["tokens"].as_u64().unwrap();
+    assert!((2000..3100).contains(&used), "{used}");
+    // What an agent writes until it is stopped counts, too, and cannot be more than what is left.
+    let p = Project::new(&format!("[limits]\ntokens = 3000\npause = \"1ms\"\n{}", agent(&["flood"], "")));
+    p.run(&["prove"]).is(1);
+    let used = p.report()["run"]["tokens"].as_u64().unwrap();
+    assert!((2500..=3300).contains(&used), "{used}");
+}
+
+#[test]
+fn more_room_lets_a_run_go_on() {
+    let p = Project::new(&format!("[limits]\nretries = 1\npause = \"1ms\"\n{}", agent(&["learn"], "")));
+    p.run(&["prove"]).is(1).says("was open 1 times");
+    p.config(&agent(&["learn"], ""));
+    p.run(&["prove", "--resume"]).is(0);
+    proved(&p);
+}
+
+#[test]
+fn the_first_proof_ends_the_others() {
+    // A name of its own, to find it among all processes.
+    let p = Project::new("");
+    let own = p.path("stalling-agent");
+    std::fs::copy(AGENT, &own).unwrap();
+    let stall = agent(&["stall"], "branches = 3").replace(AGENT, own.to_str().unwrap());
+    p.config(&(stall + &agent(&["learn"], "")));
+    p.run(&["prove"]).is(0);
+    proved(&p);
+    assert_eq!(running(own.to_str().unwrap()), 0);
+}
+
+#[test]
+fn a_run_needs_an_approved_specification_and_an_agent() {
+    let p = Project::new("");
+    p.run(&["prove"]).is(2).says("[[agent]]");
+    p.config(&agent(&["right"], ""));
+    std::fs::write(p.path("p/spec/spec.toy"), SPEC.replace("256", "255")).unwrap();
+    p.run(&["prove"]).is(2).says("not the one that was approved");
+    p.config(&"[[agent]]\ncommand = [\"no-such-program\"]\n[limits]\npause = \"1ms\"\n".to_string());
+    p.approve();
+    p.run(&["prove"]).is(1).says("is not there");
+}
+
+#[test]
+fn drafts_are_for_a_person() {
+    let p = Project::new(&agent(&["draft"], ""));
+    let before = p.hash();
+    p.run(&["spec", "draft", "add two bytes"]).is(3).says("draft 1 is refused").says("This is a draft");
+    assert_eq!(p.hash(), before);
+    p.run(&["spec", "accept"]).is(0);
+    assert_ne!(p.hash(), before);
+    p.run(&["check"]).is(2).says("not the one that was approved");
+    assert_eq!(std::fs::read_dir(p.path("p/.mantis/replaced")).unwrap().count(), 1);
+}

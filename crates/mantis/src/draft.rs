@@ -1,0 +1,70 @@
+//! An agent drafts a specification from a wish in plain words. What comes out is a proposal in a folder of
+//! its own: a person takes it over, and approves it, or does not.
+
+use std::sync::atomic::AtomicBool;
+
+use mantis_core::{Backend, Limits, Task};
+
+use crate::answer;
+use crate::project::{Format, Project};
+use crate::prompt;
+use crate::prove::call;
+use crate::util::Files;
+use crate::verify;
+
+pub struct Draft {
+    pub files: Files,
+    pub warnings: Vec<String>,
+}
+
+const TRIES: u32 = 5;
+
+/// Asks until the backend accepts the form of the draft. That says nothing about whether it is what the
+/// person wants.
+pub fn draft(
+    project: &Project,
+    backend: &dyn Backend,
+    wish: &str,
+    sources: &Files,
+    stop: &AtomicBool,
+    warn: &(dyn Fn(&str) + Sync),
+) -> Result<Draft, String> {
+    let agent = project.config.agent.first().ok_or("mantis.toml names no [[agent]] to ask")?;
+    if backend.spec_guide().trim().is_empty() {
+        return Err(format!("the backend {} does not explain its specifications to agents", backend.name()));
+    }
+    let l = &project.config.limits;
+    let t = &project.config.task;
+    let mut last: Option<(Files, String)> = None;
+    for n in 1..=TRIES {
+        let text = prompt::draft(backend, &t.name, wish, sources, last.as_ref().map(|(f, w)| (f, w.as_str())));
+        let task =
+            |spec: Files| Task { name: t.name.clone(), backend: t.backend.clone(), spec, notes: t.notes.clone() };
+        let text = prompt::wrap(agent.format, "draft", &task(Files::new()), 0, n, text);
+        let (answer, _) = call(agent, &project.root, &text, l.answer, stop, |_| {}, warn).map_err(|f| f.why)?;
+        let read = match agent.format {
+            Format::Text => answer::read(&answer),
+            Format::Json => answer::read_json(&answer),
+        };
+        let why = match read {
+            Err(why) => format!("The answer could not be read: {why}"),
+            Ok(a) if a.files.is_empty() => "There is no file in the answer.".into(),
+            Ok(a) => {
+                let work = verify::folder().map_err(|f| f.0)?;
+                let limits = Limits { time: l.check_time, memory_mb: l.check_memory_mb, work: work.path().into() };
+                let task = task(a.files);
+                match verify::guarded(backend, || backend.check_spec(&task, &limits)).map_err(|f| f.0)? {
+                    Ok(warnings) => return Ok(Draft { files: task.spec, warnings }),
+                    Err(why) => {
+                        warn(&format!("draft {n} is refused: {}", crate::util::line(&why, 300)));
+                        last = Some((task.spec, why));
+                        continue;
+                    }
+                }
+            }
+        };
+        warn(&format!("draft {n}: {why}"));
+        last = Some((last.map(|l| l.0).unwrap_or_default(), why));
+    }
+    Err(format!("no draft in {TRIES} attempts; the last one failed: {}", last.map_or(String::new(), |l| l.1)))
+}

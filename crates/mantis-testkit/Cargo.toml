@@ -1,0 +1,21 @@
+[package]
+name = "mantis-testkit"
+description = "A small backend and scripted agents for the tests of Mantis; not part of a release"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mantis = { path = "../mantis" }
+mantis-core = { path = "../mantis-core" }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"
