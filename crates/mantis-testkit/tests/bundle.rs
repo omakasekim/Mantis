@@ -54,7 +54,8 @@ fn another_specification_is_not_the_expected_one() {
     recheck(&b, &["--task-hash", &"0".repeat(64)]).is(1).says("not about the one you expect");
     std::fs::write(p.path("p/spec/spec.toy"), format!("{SPEC}ensures result != 7\n")).unwrap();
     let own = p.path("p/spec");
-    recheck(&b, &["--spec", own.to_str().unwrap()]).is(1).says("not yours; it differs in spec.toy");
+    let out = recheck(&b, &["--spec", own.to_str().unwrap()]).is(1).says("not yours; it differs in spec.toy");
+    assert!(!out.out.contains("spec.toy, spec.toy"), "{}", out.out);
 }
 
 #[test]

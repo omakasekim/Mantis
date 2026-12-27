@@ -239,6 +239,7 @@ pub fn recheck(from: &Path, backends: &[Arc<dyn Backend>], expect: &Expect, room
             let all = own.keys().chain(pinned.task.spec.keys());
             let mut other: Vec<&str> =
                 all.filter(|p| own.get(*p) != pinned.task.spec.get(*p)).map(String::as_str).collect();
+            other.sort_unstable();
             other.dedup();
             problems.push(format!("the specification is not yours; it differs in {}", other.join(", ")));
         }
