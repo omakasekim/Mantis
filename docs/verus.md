@@ -8,6 +8,8 @@ rustup toolchain install 1.100.1 --profile minimal
 export MANTIS_VERUS=/path/to/the/unpacked/release
 ```
 
+macOS blocks a release that a browser has downloaded, until you have run the `macos_allow_gatekeeper.sh` that is in it.
+
 ## A specification and a candidate
 
 The specification is `spec.rs`, with a `trait Required`; the candidate is `solution.rs`, with `struct Solution` and
