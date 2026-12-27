@@ -102,9 +102,10 @@ hashes below.
 
 **Lists.** An element of a list is zero from the end of the list on, in calldata as well as in storage. What really lies
 there belongs to something else: element `i` of a list in storage is `i` slots behind a hash, and if `i` is large enough
-that is any slot, the owner's for example. So `modifies list[i]` names nothing from element 2^64 on, and code that does
-not compare with the length is refused, whether or not somebody thought of saying so. Where the length itself could be
-that large, the specification needs an invariant that bounds it.
+that is any slot, the owner's for example. So `modifies list[i]` names nothing from element 2^64 on, and code that lets
+every `i` through is refused, whether or not somebody thought of saying so. A write between the end of the list and
+there hits no other variable, and `modifies list[i]` alone allows it: `reverts when i >= list.length` rules it out.
+Where the length itself could be that large, the specification needs an invariant that bounds it.
 
 **`sum(m)` over a mapping** is an unknown that changes with each write by the difference between the new and the old
 value. That it is at least as large as each value in it is used too.
