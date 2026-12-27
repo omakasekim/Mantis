@@ -165,23 +165,30 @@ task, whose hash is in the result.
 
 ## Tried with a real model
 
-On 2026-12-27, with the model Gemini Helium (high) through `agy`, one branch, at most five answers for a task, and the
-solutions of the examples taken out of the project. The runs in Lean, Verus and Aeneas shared one store of lemmas, so
-later ones could use lemmas of earlier ones.
+In December 2026, with the model Gemini Helium (high) through `agy`: one branch, the solutions of the examples taken out of the
+project, and for each task an empty store of lemmas.
 
-| Task | Result | Answers |
-|---|---|---|
-| `evm/transfer`, `evm/vault`, `evm/owner` | proved | 1 each |
-| `evm/math` | proved; a right check against overflow in the first answer was too hard for z3 | 2 |
-| `lean/sum-list`, `lean/select`, `lean/binary-search` | proved | 1 each |
-| `lean/select-leak`, `lean/compare-leak` | proved | 2 each |
-| `verus/mod-add` | proved | 1 |
-| `verus/varint` | proved | 3 |
-| `aeneas/mod-add` | proved | 1 |
-| Two specifications that the model had drafted itself, in Verus and in Lean | proved | 1 and 2 |
-| `evm/transfer` with a postcondition that cannot hold | the model says that the specification is wrong, and why | 1 |
-| A drafted vault with an invariant that cannot hold | the same, after a counterexample | 2 |
+| Task | Answers until there was a proof |
+|---|---|
+| `evm`: transfer, vault, owner, math, sum, largest, deployed, solidity | 1 each |
+| `lean`: sum-list, select, compare-leak, montgomery | 1 each |
+| `lean`: select-leak, binary-search, varint, circuit-is-zero | 2 each |
+| `verus`: mod-add, binary-search | 1 each |
+| `verus`: varint | 3 |
+| `aeneas`: mod-add | 1 |
+| `aeneas`: slices-equal | 3 |
 
-These are small tasks, one run each, and one model: enough to see that prompts, answers and feedback work, not enough to say how
-often it succeeds. Before the prompt said that nobody looks at commands, the model tried to run some and gave no answer.
-The tests in the repository use scripted agents, because they have to run without an account.
+Those are 21 of 21, and an earlier series with twelve of them went the same way, with one to three answers. But these are small
+tasks and one model: enough to see that prompts, answers and feedback work, not enough to say how often it succeeds with yours.
+
+Beside the examples:
+
+| What was tried | What came of it |
+|---|---|
+| An ERC-20 token in Solidity: the model drafts the specification from the source and a few sentences | The bytecode was proved with it at once. Twelve versions of the token with a mistake were refused, each with an input |
+| Drafted specifications in Verus and in Lean, and a proof for each | 1 and 2 answers |
+| A transfer with a postcondition that cannot hold | The model says that the specification is wrong, and why |
+| A drafted vault with an invariant that cannot hold | The same, after a counterexample |
+
+Before the prompt said that nobody looks at commands, the model tried to run some and gave no answer. The tests in the
+repository use scripted agents, because they have to run without an account.
