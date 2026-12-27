@@ -1,0 +1,49 @@
+// The bytecode of the good candidate is what solc 0.9.0 with --optimize --no-cbor-metadata makes of:
+//
+//   contract Token {
+//       mapping(address => uint256) public balanceOf;
+//       uint256 public totalSupply;
+//       event Transfer(address indexed from, address indexed to, uint256 amount);
+//
+//       function transfer(address to, uint256 amount) external returns (bool) {
+//           balanceOf[msg.sender] -= amount;
+//           balanceOf[to] += amount;
+//           emit Transfer(msg.sender, to, amount);
+//           return true;
+//       }
+//
+//       function total(uint256[] calldata xs) external pure returns (uint256 sum) {
+//           for (uint256 i = 0; i < xs.length; i++) sum += xs[i];
+//       }
+//   }
+contract Token
+
+storage mapping(address => uint256) balances at 0
+storage uint256 supply at 1
+
+event Transfer(address indexed from, address indexed to, uint256 amount)
+
+invariant sum(balances) == supply
+
+function totalSupply() returns (uint256)
+  reverts when callvalue != 0
+  ensures result == supply
+
+function balanceOf(address who) returns (uint256)
+  reverts when callvalue != 0
+  ensures result == balances[who]
+
+function transfer(address to, uint256 amount) returns (bool ok)
+  reverts when callvalue != 0 || amount > balances[caller]
+  modifies balances[caller], balances[to]
+  ensures ok
+  ensures to != caller ==> balances[to] == old(balances[to]) + amount
+  ensures to != caller ==> balances[caller] == old(balances[caller]) - amount
+  ensures to == caller ==> balances[to] == old(balances[to])
+  emits Transfer(caller, to, amount)
+
+function total(uint256[] xs) returns (uint256)
+  reverts when callvalue != 0 || sum(xs) >= 2**256
+  ensures result == sum(xs)
+
+otherwise reverts

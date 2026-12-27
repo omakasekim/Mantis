@@ -1,0 +1,1 @@
+A small token as the Solidity compiler made it, with the invariant of its one loop given by position.

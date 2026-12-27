@@ -88,3 +88,8 @@ fn owner() {
 fn deployed() {
     example("deployed");
 }
+
+#[test]
+fn solidity() {
+    example("solidity");
+}

@@ -26,6 +26,9 @@ at loop = 0x24
   @decreases left
 ```
 
+`examples/evm/solidity` does this with the output of the Solidity compiler. Positions are found in a disassembly; the
+loops are the places jumped back to. `mantis` says which loop still needs an invariant.
+
 ## What is claimed
 
 For each part of the specification, and each call it speaks of that has enough gas:

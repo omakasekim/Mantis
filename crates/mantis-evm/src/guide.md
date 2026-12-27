@@ -78,6 +78,7 @@ Failing means REVERT as well as any way the machine stops a program, except for 
   `gaslimit`, `prevrandao`, `blobbasefee`, `balance(a)`, `selfbalance`.
 - `m[k]`, `list[i]`, `list.length`, `data.byte(i)`; `storage[i]` and `transient[i]` for a slot by number, and
   `slot(m[k])` for the number of a slot. The next field of a struct in a mapping is `storage[slot(m[k]) + 1]`.
+- An element of a list beyond its length has a value too, but none that means anything: say `i < list.length`.
 - `returndata.size`, `returndata.word(i)`, `returndata.byte(i)`.
 - `sum(m)` over all keys of a mapping, `sum(xs)` over a list, `sum(i in 0..n: xs[i])`. Sums never wrap around.
 - `forall address a: P`, `exists address a: P`, `forall i in 0..n: P`.

@@ -1,0 +1,6 @@
+at loop = 0xc2
+  @let i = stack[0]
+  @let done = stack[1]
+  @invariant i <= xs.length + 1
+  @invariant done == sum(k in 0..i: xs[k])
+  @decreases xs.length - i
