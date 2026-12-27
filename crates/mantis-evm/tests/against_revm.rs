@@ -97,10 +97,14 @@ fn program(r: &mut Rng) -> Vec<u8> {
             }
             71..=74 => {
                 near(&mut code, r);
-                if r.below(5) == 0 {
-                    push(&mut code, &r.word());
-                } else {
-                    near(&mut code, r);
+                match r.below(6) {
+                    0 => push(&mut code, &r.word()),
+                    // Any word at all, and not known when the code is read.
+                    1 | 2 => {
+                        push(&mut code, &(4 + 32 * r.below(4)).into());
+                        code.push(0x35);
+                    }
+                    _ => near(&mut code, r),
                 }
                 near(&mut code, r);
                 code.push(*r.pick(&[0x37, 0x39]));
@@ -344,6 +348,36 @@ fn random_programs() {
 fn very_many_random_programs() {
     let n = std::env::var("MANTIS_EVM_PROGRAMS").ok().and_then(|n| n.parse().ok()).unwrap_or(100_000);
     many(std::process::id().into(), n);
+}
+
+/// Bytes beyond the end are zero, also where counting on from an offset goes past the largest word.
+#[test]
+fn copies_from_far_away() {
+    let top = (num_bigint::BigUint::from(1u8) << 256u32) - 1u8;
+    with_stack(|| {
+        for back in [0u64, 1, 5, 31, 32, 40] {
+            for n in [1u8, 2, 32, 33, 64] {
+                for copy in [0x37u8, 0x39] {
+                    // The offset from calldata; the length as a number, or from calldata as well.
+                    let fixed = [&[0x60, n][..], &[0x5f, 0x35, 0x5f, copy, 0x60, 0x40, 0x5f, 0xf3]].concat();
+                    let open = [&[0x60, 0x20, 0x35, 0x5f, 0x35, 0x5f, copy, 0x60, 0x40, 0x5f, 0xf3][..]].concat();
+                    let mut calldata = to_bytes(&(&top - back), 32);
+                    calldata.extend(to_bytes(&n.into(), 32));
+                    let input = Input { calldata, gas: 1_000_000, ..Input::default() };
+                    for code in [fixed, open] {
+                        assert_eq!(compare(&code, &input), Some(String::new()), "{back} {n} {copy:#x}");
+                    }
+                }
+            }
+        }
+        // The same for a word of calldata.
+        for back in 0u64..40 {
+            let code = [0x5f, 0x35, 0x35, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3];
+            let input = Input { calldata: to_bytes(&(&top - back), 32), gas: 1_000_000, ..Input::default() };
+            assert_eq!(compare(&code, &input), Some(String::new()), "{back}");
+        }
+    })
+    .unwrap();
 }
 
 /// Each instruction with numbers on all sides of its edges.

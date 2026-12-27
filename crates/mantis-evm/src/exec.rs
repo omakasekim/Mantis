@@ -753,24 +753,26 @@ impl<'s, 'a> Exec<'s, 'a> {
             }
             0x38 => a.word(self.program.code.len() as u64),
             0x39 => {
-                let Some(mut q) = self.touch(p, b(0), b(2))? else { return Ok(Next::Done) };
-                let from = match a.as_const(b(1)) {
-                    Some(o) if o >= BigUint::from(self.program.code.len()) => a.zeros(),
-                    _ => self.code,
-                };
-                match a.as_u64(b(2)) {
-                    Some(0) => {}
-                    Some(n) if n <= SHORT => {
-                        q.memory = a.mem_store(q.memory, b(0), a.read(from, b(1), n as u32));
-                    }
-                    _ if a.as_const(b(1)).is_some() => q.memory = a.mem_copy(q.memory, b(0), from, b(1), b(2)),
-                    _ => {
-                        self.refuse(pc, "CODECOPY from an unknown place with an unknown length is not modelled");
-                        return Ok(Next::Done);
-                    }
-                }
-                q.pc += 1;
-                return Ok(Next::On(Box::new(q)));
+                let Some(q) = self.touch(p, b(0), b(2))? else { return Ok(Next::Done) };
+                // Counting on from an offset near the end of all words must not begin again with the code.
+                let (near, far) = self.split(q, a.fits(b(1), 64))?;
+                return Ok(Next::Fork(
+                    [(near, self.code), (far, a.zeros())]
+                        .into_iter()
+                        .filter_map(|(q, from)| {
+                            let mut q = q?;
+                            match a.as_u64(b(2)) {
+                                Some(0) => {}
+                                Some(n) if n <= SHORT => {
+                                    q.memory = a.mem_store(q.memory, b(0), a.read(from, b(1), n as u32));
+                                }
+                                _ => q.memory = a.mem_copy(q.memory, b(0), from, b(1), b(2)),
+                            }
+                            q.pc += 1;
+                            Some(q)
+                        })
+                        .collect(),
+                ));
             }
             0x3a => env.gasprice,
             0x3b => a.app(Fun::ExtCodeSize, &[addr(b(0))], 256),
