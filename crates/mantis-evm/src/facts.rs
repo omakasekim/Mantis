@@ -572,6 +572,9 @@ impl Facts<'_> {
                             some,
                             a.and(&[a.ult(r, *y), a.ule(back, whole), a.eq(whole, a.add(back, a.zext(r, 2 * w)))]),
                         ));
+                        // It follows from these, but to see it takes the solver seconds.
+                        let up = |t: T| a.zext(t, 2 * w + 1);
+                        facts.push(a.implies(some, a.ult(up(*x), a.add(up(back), up(*y)))));
                     }
                     _ => {}
                 }

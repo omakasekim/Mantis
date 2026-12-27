@@ -320,7 +320,7 @@ fn decide(
             for i in todo {
                 let start = std::time::Instant::now();
                 // Only where there was no answer: values that fit will not go away.
-                let done = if models.contains_key(&i) { None } else { by_cases(a, exec, &goals[i], solver)? };
+                let done = if models.contains_key(&i) { None } else { by_parts(a, exec, &goals[i], solver)? };
                 *spent.entry(i).or_default() += start.elapsed().as_millis() as u64;
                 match done {
                     Some(scripts) => {
@@ -379,6 +379,31 @@ fn decide(
         out[i] = Some(Asked { outcome, millis: spent.get(&i).copied().unwrap_or(0), scripts: vec![] });
     }
     Ok(out.into_iter().flatten().collect())
+}
+
+/// Shows each part of a goal that says several things, plainly or in cases.
+fn by_parts(a: &Arena, exec: &Exec, g: &Goal, solver: &Solver) -> Result<Option<Vec<String>>, Trouble> {
+    let parts = match &*a.node(g.goal) {
+        Node::And(v) => v.clone(),
+        _ => return by_cases(a, exec, g, solver),
+    };
+    let scripts: Vec<Script> = parts.iter().map(|t| exec.question(&g.hyps, *t, Mode::Open, false).0).collect();
+    let mut proof = vec![];
+    let answers = solver.ask_all(&scripts, solver.time.min(Duration::from_secs(4)));
+    for ((t, s), (r, _)) in parts.iter().zip(scripts).zip(answers) {
+        match r? {
+            Answer::Unsat => proof.push(s.text),
+            Answer::Sat(_) => return Ok(None),
+            Answer::Unknown(_) => {
+                let one = Goal { goal: *t, ..g.clone() };
+                match by_cases(a, exec, &one, solver)? {
+                    Some(more) => proof.extend(more),
+                    None => return Ok(None),
+                }
+            }
+        }
+    }
+    Ok(Some(proof))
 }
 
 /// Shows a goal in cases: slots that may be the same are, or are not. In each case numbers that were cut to a
