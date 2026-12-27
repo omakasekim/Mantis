@@ -82,6 +82,29 @@ fn an_honest_answer_passes_both_ways() {
     }
 }
 
+/// An agent can leave alone what holds already.
+#[test]
+fn a_failure_also_says_what_holds() {
+    if missing() {
+        return;
+    }
+    let lemma = "proof fn fine(x: u32) ensures twice(x) == 2 * x { }";
+    let t =
+        wrap(&format!("{lemma}\nimpl Required for Solution {{ fn double(x: u32) -> (r: u64) {{ x as u64 }} }}"), "");
+    let Verdict::Rejected { obligations, .. } = ask(SPEC_TEXT, &t, true) else { panic!() };
+    let held = |name: &str| {
+        let mut o = obligations.iter().filter(|o| o.name.ends_with(name));
+        let first = o.next().unwrap_or_else(|| panic!("{name}: {obligations:?}"));
+        assert!(o.next().is_none(), "{obligations:?}");
+        matches!(first.outcome, Outcome::Proved)
+    };
+    assert!(held("fine") && !held("double"), "{obligations:?}");
+    // One that fails before the solver is asked is not a success either.
+    let t = wrap(&format!("{lemma}\nimpl Required for Solution {{ fn double(x: u32) -> (r: u64) {{ nothing }} }}"), "");
+    let Verdict::Rejected { obligations, .. } = ask(SPEC_TEXT, &t, true) else { panic!() };
+    assert!(obligations.iter().any(|o| !matches!(o.outcome, Outcome::Proved)), "{obligations:?}");
+}
+
 #[test]
 fn claims_without_a_proof() {
     if missing() {

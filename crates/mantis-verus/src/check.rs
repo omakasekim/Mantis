@@ -168,6 +168,29 @@ impl Ran {
         quiet.then(|| Failure(format!("Verus broke down: {}", cut(&String::from_utf8_lossy(&self.done.stderr), 1500))))
     }
 
+    /// Each function once, in the order in which Verus asked. After a failure Verus can ask again in smaller pieces, and
+    /// then one piece that fails is enough.
+    fn obligations(&self) -> Vec<Obligation> {
+        let mut out: Vec<Obligation> = Vec::new();
+        for a in self.asked.iter().filter(|a| !a.function.starts_with("vstd::")) {
+            let outcome = if a.success {
+                Outcome::Proved
+            } else {
+                Outcome::Unknown("z3 did not prove it; it does not say whether it is false".into())
+            };
+            match out.iter_mut().find(|o| o.name == a.function) {
+                None => out.push(Obligation { name: a.function.clone(), outcome, millis: a.time }),
+                Some(o) => {
+                    o.millis += a.time;
+                    if !a.success {
+                        o.outcome = outcome;
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The only thing that counts as a proof: a run to the end over the whole crate, without a single error.
     fn proved(&self) -> bool {
         self.done.ok()
@@ -310,17 +333,8 @@ pub fn check(v: &Verus, task: &Task, candidate: &Candidate, limits: &Limits, loo
         return Err(f);
     }
     if !ran.proved() {
-        let mut obligations: Vec<Obligation> = ran
-            .asked
-            .iter()
-            .filter(|a| !a.success)
-            .map(|a| Obligation {
-                name: a.function.clone(),
-                outcome: Outcome::Unknown("z3 did not prove it; it does not say whether it is false".into()),
-                millis: a.time,
-            })
-            .collect();
-        if obligations.is_empty() {
+        let mut obligations = ran.obligations();
+        if obligations.iter().all(|o| matches!(o.outcome, Outcome::Proved)) {
             obligations.push(Obligation {
                 name: "Verus accepts the file".into(),
                 outcome: Outcome::Unknown("there are errors".into()),
@@ -353,12 +367,7 @@ pub fn check(v: &Verus, task: &Task, candidate: &Candidate, limits: &Limits, loo
     ]
     .into();
     Ok(Verdict::Proved(Proof {
-        obligations: ran
-            .asked
-            .iter()
-            .filter(|a| !a.function.starts_with("vstd::"))
-            .map(|a| Obligation { name: a.function.clone(), outcome: Outcome::Proved, millis: a.time })
-            .collect(),
+        obligations: ran.obligations(),
         axioms: Vec::new(),
         assumptions: assumptions(&methods),
         trusted: v.trusted.clone(),
