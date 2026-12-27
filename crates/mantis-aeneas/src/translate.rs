@@ -6,8 +6,9 @@ use mantis_core::{Failure, Limits};
 use mantis_lean::Program;
 use mantis_run::{Done, Folder, Job};
 
+use crate::llbc::{self, Json};
 use crate::tools::{Aeneas, HOW_TO_GET};
-use crate::{Files, PROGRAM, Stop, rejected, words};
+use crate::{PROGRAM, Stop, rejected, words, written};
 
 fn io(path: &Path) -> impl Fn(std::io::Error) -> Failure {
     move |e| Failure(format!("{}: {e}", path.display()))
@@ -53,6 +54,9 @@ fn said(done: &Done, job: &Job) -> String {
     cut(&kept.join("\n"), 5000)
 }
 
+/// The most that is read of what Charon says about a program.
+const LLBC_BYTES: u64 = 200 << 20;
+
 pub fn translate(aeneas: &Aeneas, rust: &str, limits: &Limits) -> Result<Program, Stop> {
     let dir = tempfile::Builder::new()
         .prefix("translate-")
@@ -61,40 +65,76 @@ pub fn translate(aeneas: &Aeneas, rust: &str, limits: &Limits) -> Result<Program
     let dir = dir.path().canonicalize().map_err(io(dir.path()))?;
     let source = dir.join(PROGRAM);
     std::fs::write(&source, rust).map_err(io(&source))?;
+    let llbc = charon(aeneas, &dir, limits)?;
 
-    let mut job = aeneas.job("charon", &dir);
+    let read = Json::read(&llbc).map_err(|e| match &*e {
+        llbc::DEEP => rejected("the size of the program", "something is too deep", format!("The program: {e}.")),
+        _ => Stop::Broken(Failure(format!("what Charon wrote cannot be read: {e}"))),
+    })?;
+    let lean = lean(aeneas, &dir, limits)?;
+    // What a panic says is not in the translation, and so it may be anything.
+    if let Some(t) = llbc::unwritable(&read, lean.contains("toStr")) {
+        let why = format!(
+            "The program has the text or character `{t}`. Aeneas does not write it into the Lean file in a way that Lean \
+             reads as the same. Quotes, backslashes, line ends and what is not ASCII cannot stand in texts."
+        );
+        return Err(rejected("the texts in the program", "one cannot be written in Lean", why));
+    }
+    definitions(&lean)?;
+    Ok(Program { lean, origin: [("program/how.txt".to_string(), how(aeneas))].into() })
+}
+
+/// What Charon says about the program.
+fn charon(aeneas: &Aeneas, dir: &Path, limits: &Limits) -> Result<String, Stop> {
+    let mut job = aeneas.job("charon", dir);
     let sysroot = format!("--sysroot={}", aeneas.rust.display());
     // The first `--sysroot` keeps Charon from building a standard library of its own; the other is for rustc.
-    for a in ["rustc", "--preset=aeneas", "--sysroot=default", "--dest-file", "program.llbc", "--", PROGRAM] {
+    for a in ["rustc", "--preset=aeneas", "--sysroot=default", "--no-doc-comments"] {
+        job.args.push(a.into());
+    }
+    for a in ["--dest-file", "program.llbc", "--", PROGRAM] {
         job.args.push(a.into());
     }
     for a in ["--crate-type=lib", "--crate-name=program", "--edition=2024", "-Coverflow-checks=on", &sysroot] {
         job.args.push(a.into());
     }
-    job.write = vec![dir.clone()];
+    let done = start(job, dir, limits)?;
+    let file = dir.join("program.llbc");
+    if !done.0.ok() || !file.is_file() {
+        return Err(rejected("Rust and Charon accept the program", "they do not", said(&done.0, &done.1)));
+    }
+    let size = file.metadata().map_err(io(&file))?.len();
+    if size > LLBC_BYTES {
+        return Err(rejected("the size of the program", "it is too large", "The program is too large.".to_string()));
+    }
+    Ok(std::fs::read_to_string(&file).map_err(io(&file))?)
+}
+
+fn start(mut job: Job, dir: &Path, limits: &Limits) -> Result<(Done, Job), Failure> {
+    job.write = vec![dir.to_path_buf()];
     job.time = limits.time;
     job.memory_mb = limits.memory_mb;
-    let done = mantis_run::run(&job).map_err(Failure)?;
-    let llbc = dir.join("program.llbc");
-    if !done.ok() || !llbc.is_file() {
-        return Err(rejected("Rust and Charon accept the program", "they do not", said(&done, &job)));
-    }
+    Ok((mantis_run::run(&job).map_err(Failure)?, job))
+}
 
-    let mut job = aeneas.job("aeneas", &dir);
+/// What Aeneas makes of it.
+fn lean(aeneas: &Aeneas, dir: &Path, limits: &Limits) -> Result<String, Stop> {
+    let mut job = aeneas.job("aeneas", dir);
     for a in ["-backend", "lean", "-use-lean-modules", "false", "-no-progress-bar", "-dest", ".", "program.llbc"] {
         job.args.push(a.into());
     }
-    job.write = vec![dir.clone()];
-    job.time = limits.time;
-    job.memory_mb = limits.memory_mb;
-    let done = mantis_run::run(&job).map_err(Failure)?;
+    let (done, job) = start(job, dir, limits)?;
     let out = dir.join("Program.lean");
     if !done.ok() || !out.is_file() {
         let why = format!("Aeneas cannot translate the program:\n{}", said(&done, &job));
         return Err(rejected("Aeneas translates the program", "it does not", why));
     }
-    let lean = std::fs::read_to_string(&out).map_err(io(&out))?;
-    let unknown = unknown(&lean);
+    Ok(std::fs::read_to_string(&out).map_err(io(&out))?)
+}
+
+/// Whether there is nothing in it but definitions, and all of them say something.
+fn definitions(lean: &str) -> Result<(), Stop> {
+    let unknown = unknown(lean);
     if !unknown.is_empty() {
         let why = format!(
             "Aeneas knows nothing about what the program uses here: {}. Write it without, for example with a loop of \
@@ -103,9 +143,13 @@ pub fn translate(aeneas: &Aeneas, rust: &str, limits: &Limits) -> Result<Program
         );
         return Err(rejected("everything in the program has a meaning", "something has none", why));
     }
-    let mut origin = Files::new();
-    origin.insert("program/how.txt".into(), how(aeneas));
-    Ok(Program { lean, origin })
+    written::look(lean).map_err(|why| {
+        let why = format!(
+            "The translated program is not what Aeneas writes for a program: {why}. If it is a name in the program, \
+             choose another one."
+        );
+        rejected("the translated program has definitions only", "there is something else in it", why)
+    })
 }
 
 /// Translates something that is known to work, so that parts that do not fit together show here and are not taken for
@@ -142,7 +186,8 @@ fn unknown(lean: &str) -> Vec<String> {
 fn how(aeneas: &Aeneas) -> String {
     format!(
         "Program.lean was made from candidate/{PROGRAM} with {}:\n\n\
-         charon rustc --preset=aeneas --sysroot=default --dest-file program.llbc -- {PROGRAM} \\\n    \
+         charon rustc --preset=aeneas --sysroot=default --no-doc-comments \\\n    \
+         --dest-file program.llbc -- {PROGRAM} \\\n    \
          --crate-type=lib --crate-name=program --edition=2024 -Coverflow-checks=on\n\
          aeneas -backend lean -use-lean-modules false -dest . program.llbc\n\n\
          recheck.sh checks the proof about Program.lean, not that the translation is right. To make it again, run these\n\

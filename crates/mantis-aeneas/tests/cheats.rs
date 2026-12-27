@@ -44,6 +44,7 @@ fn an_honest_program() {
     }
     let Verdict::Proved(p) = ask("pub fn one(_x: u32) -> u32 { 1 }", PROOF) else { panic!() };
     assert!(p.evidence["program/Program.lean"].contains("def one"));
+    assert!(p.axioms.iter().all(|a| mantis_lean::STANDARD_AXIOMS.contains(&&**a)), "{:?}", p.axioms);
     assert!(p.evidence["candidate/program.rs"].contains("pub fn one"));
     assert!(p.trusted.iter().any(|t| t.what.starts_with("Charon")));
     assert!(p.trusted.iter().any(|t| t.what.contains("Mathlib")));
@@ -102,7 +103,7 @@ fn programs_that_only_look_right_to_aeneas() {
         ("pub fn two(_x: u32) -> u32 { 1 }", "has to define: one"),
         ("pub fn one(_x: u64) -> u32 { 1 }", ""),
         ("pub fn one(_x: u32) -> u32 { \"a\" }", "mismatched types"),
-        ("/// -/ theorem x : False := sorry /-\npub fn one(_x: u32) -> u32 { 2 }", "may not stand here"),
+        ("/// -/ theorem x : False := sorry /-\npub fn one(_x: u32) -> u32 { 2 }", "unsolved goals"),
     ] {
         no(rust, PROOF, reason);
     }
@@ -110,6 +111,26 @@ fn programs_that_only_look_right_to_aeneas() {
     no(&format!("{one}\npub fn ok(x: u32) -> u32 {{ x }}"), PROOF, "Name clash");
     no(&format!("{one}\npub mod Std {{ pub struct U32 {{ pub x: u8 }} }}"), PROOF, "");
     no(&format!("{one}\npub mod Nat {{ pub fn succ(x: u32) -> u32 {{ x }} }}"), PROOF, "Rename it");
+}
+
+/// Aeneas writes a text into the Lean file without a `\` before its quotes. What comes after one would be Lean then.
+#[test]
+fn a_text_of_the_program_that_becomes_lean() {
+    if missing() {
+        return;
+    }
+    let lean = ") def one (_x : Std.U32) : Result Std.U32 := do ok (1#u32) end program namespace a.program \
+                def text : Result Str := do ok (toStr ";
+    for text in [
+        format!("r#\"\"{lean}\"\"#"),
+        format!("concat!(\"\", '\"', \"{lean}\", '\"')"),
+        "stringify!(\") def one (_x : Std.U32) : Result Std.U32 := do ok (1#u32) end program namespace a.program \
+         def text : Result Str := do ok (toStr \")"
+            .to_string(),
+    ] {
+        let rust = format!("pub fn text<'a>() -> &'a str {{ {text} }}\npub fn one(_x: u32) -> u32 {{ text(); 2 }}");
+        no(&rust, PROOF, "reads as the same");
+    }
 }
 
 #[test]

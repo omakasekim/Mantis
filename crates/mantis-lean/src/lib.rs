@@ -23,6 +23,7 @@ pub use check::{Asked, Program, Setup};
 pub use fuzz::Searched;
 pub use options::{Options, STANDARD_AXIOMS};
 pub use probe::{At, Goal, GoalState, Place, Tried};
+pub use text::without_comments;
 pub use toolchain::HOW_TO_GET;
 
 /// Lean is looked for when it is first needed.

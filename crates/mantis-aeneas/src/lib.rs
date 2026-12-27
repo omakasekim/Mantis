@@ -9,11 +9,12 @@
 //! Needed are four folders, named by `MANTIS_AENEAS`, `MANTIS_AENEAS_RUST`, `MANTIS_AENEAS_LEAN` and
 //! `MANTIS_AENEAS_MATHLIB`. docs/aeneas.md says what is in them and what has to be trusted.
 
+mod llbc;
 mod text;
 mod tools;
 mod translate;
+mod written;
 
-use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use mantis_core::{Backend, Candidate, Counterexample, Failure, Limits, Obligation, Outcome, Task, Trusted, Verdict};
@@ -243,6 +244,3 @@ fn shown(lean: &str) -> String {
         None => text.trim_end().into(),
     }
 }
-
-/// Paths and texts for the evidence.
-type Files = BTreeMap<String, String>;

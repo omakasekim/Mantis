@@ -49,6 +49,7 @@ Rules:
 
 - The program is safe Rust in one file, without crates, `cfg`, `macro_rules!`, `static`, `debug_assert!`, `impl Drop`,
   and only with attributes such as `derive` and `inline`. Of the standard library, only what Aeneas knows can be used.
+  A text in it has only ASCII characters, and no quote, `\` or line end.
 - Imports in Lean: `Spec`, `Program`, `Program.Names`, `Aeneas`, what is below `Aeneas`, `Mathlib`, `Batteries` and
   `Std`, and your own files. Of Mathlib only the parts are sure to be there that Aeneas uses itself.
 - You may leave `sorry` in a proof to see the goal at that place; the answer counts only without it.

@@ -57,13 +57,6 @@ pub fn look(path: &str, text: &str) -> Result<Result<(), String>, String> {
     if text.contains(hidden) {
         return Err(format!("{path}: an invisible character, which can hide what a line says"));
     }
-    // Texts and comments may come out in the Lean file; these begin and end a comment there.
-    for mark in ["-/", "/-"] {
-        if let Some(at) = text.find(mark) {
-            let line = text[..at].matches('\n').count() + 1;
-            return Ok(Err(format!("{path}, line {line}: `{mark}` may not stand here, not even in a comment")));
-        }
-    }
     if !depth_ok(text) {
         return Ok(Err(format!("{path}: brackets are nested too deeply")));
     }
@@ -79,6 +72,8 @@ fn walk(path: &str, tokens: TokenStream) -> Result<Result<(), String>, String> {
     for (i, t) in all.iter().enumerate() {
         let at = format!("{path}, line {}", t.span().start().line);
         match t {
+            // The name of a lifetime, such as `'static`.
+            TokenTree::Ident(_) if i > 0 && matches!(&all[i - 1], TokenTree::Punct(p) if p.as_char() == '\'') => {}
             TokenTree::Ident(id) => {
                 let w = id.to_string();
                 if forbidden(w.trim_start_matches("r#")) {
@@ -111,24 +106,12 @@ fn walk(path: &str, tokens: TokenStream) -> Result<Result<(), String>, String> {
                     )));
                 }
             }
-            TokenTree::Literal(l) => {
-                let s = l.to_string();
-                let text = s.contains(['"', '\'']);
-                if text && !s.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
-                    return Ok(Err(format!("{at}: a text may only have plain ASCII characters")));
-                }
-                if text
-                    && s.trim_matches(['b', 'c']).get(1..s.len().saturating_sub(1)).is_some_and(|b| b.contains('\\'))
-                {
-                    return Ok(Err(format!("{at}: a text may not have `\\` in it")));
-                }
-            }
             TokenTree::Group(g) => {
                 if let Err(e) = walk(path, g.stream())? {
                     return Ok(Err(e));
                 }
             }
-            TokenTree::Punct(_) => {}
+            TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
     }
     Ok(Ok(()))
@@ -147,6 +130,8 @@ mod tests {
             "pub fn f() { assert!(1 < 2, \"no\"); }",
             "pub fn f<'a>(x: &'a [u8]) -> &'a [u8] { x }",
             "pub fn f() -> char { 'x' }",
+            "pub fn f(x: &'static str) -> &'static str { x }",
+            "// +/- 1\npub fn f() {}",
         ] {
             assert_eq!(look("program.rs", good), Ok(Ok(())), "{good}");
         }
@@ -172,12 +157,8 @@ mod tests {
             "macro_rules! m { () => {} }",
             "#[rustfmt::skip] fn f() {}",
             "#[repr(C)] struct S;",
-            "/// -/ axiom x : False /-\nfn f() {}",
-            "// -/\nfn f() {}",
             "fn r#fn() {}",
             "fn größe() {}",
-            "fn f() -> &'static str { \"a\\\"b\" }",
-            "fn f() -> &'static str { \"\u{e4}\" }",
             "static X: u8 = 1;",
             "fn f( {",
         ] {
