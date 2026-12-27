@@ -202,21 +202,30 @@ def header : Json :=
     ("lean", Json.mkObj [("version", Lean.versionString), ("githash", Lean.githash)]),
     ("format", Json.mkObj [("version", "3.1.0")])])]
 
+/-- The constants in the files of a module and of what it imports, as far as that is at or below `root`. The rest
+of the library is not loaded: a constant that is not found here is one the reader knows. -/
+partial def own (root mod : Name) (seen : NameSet) (all : HashMap Name ConstantInfo) :
+    IO (NameSet × HashMap Name ConstantInfo) := do
+  if seen.contains mod || !root.isPrefixOf mod then return (seen, all)
+  let (data, _) ← readModuleData (← findOLean mod)
+  let mut seen := seen.insert mod
+  let mut all := all
+  for i in data.imports do (seen, all) ← own root i.module seen all
+  for n in data.constNames, c in data.constants do all := all.insert n c
+  return (seen, all)
+
 /-- Writes the constants of all modules at or below `root`: all of them, or what `wanted` needs. -/
 def dump (mod root : Name) (wanted : List Name) : IO Unit := do
-  let env ← importModules #[{ module := mod }] {} (trustLevel := 0) (loadExts := false) (level := .private)
-  let mut own : NameSet := {}
-  for h : i in [0:env.header.moduleNames.size] do
-    if root.isPrefixOf env.header.moduleNames[i] then
-      for n in env.header.moduleData[i]!.constNames do own := own.insert n
-  let wanted := if wanted.isEmpty then own.toList else wanted
-  let usable (n : Name) := match env.find? n with
+  let (_, all) ← own root mod {} {}
+  -- In an order that does not depend on hashes, so that the same files give the same text.
+  let wanted := if wanted.isEmpty then (all.toArray.map (·.1)).qsort Name.lt |>.toList else wanted
+  let usable (n : Name) := match all[n]? with
     | some ci => !ci.isUnsafe && !ci.isPartial
     | none => false
-  let source : Source := { find := env.find?, mine := own.contains }
+  let source : Source := { find := (all[·]?), mine := usable }
   let act : W Unit := do
     line header
-    for n in wanted do if usable n then wConst n
+    for n in wanted do wConst n
   act.run source |>.run' { text := ← IO.getStdout }
 
 /-! ### Reading -/
@@ -463,6 +472,7 @@ def checkAxioms (env : Kernel.Environment) (rules : Rules) (what : String) (name
   for n in compiled do
     if names.contains n then throw (.forbidden s!"{what} trusts compiled code ({n}), as `native_decide` does")
   let found := axiomsOf env names
+  if found.contains ``sorryAx then throw (.failed s!"{what} rests on a `sorry`: it is not finished")
   for a in found do
     unless rules.axioms.contains a do throw (.forbidden s!"{what} rests on the axiom {a}, which is not allowed")
   return found

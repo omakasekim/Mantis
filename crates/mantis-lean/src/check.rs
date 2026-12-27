@@ -256,7 +256,12 @@ impl Tools {
             let mut dirs = vec![to];
             dirs.extend(see);
             let mut job = self.limited(self.job(source, &dirs), limits);
-            job.args = vec!["--json".into(), "-j2".into(), format!("-M{}", limits.memory_mb).into(), "-o".into()];
+            job.args = vec!["--json".into(), "-j2".into(), format!("-M{}", limits.memory_mb).into()];
+            if module.split('.').next() == Some("Spec") {
+                // A name with a typing error would become "for all" of something.
+                job.args.push("-DautoImplicit=false".into());
+            }
+            job.args.push("-o".into());
             job.args.push(olean.clone().into());
             job.args.push(path.into());
             job.write = vec![to.to_path_buf()];
@@ -378,7 +383,11 @@ impl Tools {
     }
 
     pub fn check(&self, task: &Task, candidate: &Candidate, limits: &Limits) -> Result<Verdict, Failure> {
-        match self.steps(task, candidate, limits) {
+        self.check_with(task, candidate, limits, true)
+    }
+
+    fn check_with(&self, task: &Task, candidate: &Candidate, limits: &Limits, look: bool) -> Result<Verdict, Failure> {
+        match self.steps(task, candidate, limits, look) {
             Ok(p) => Ok(Verdict::Proved(p)),
             Err(Stop::No(v)) => Ok(*v),
             Err(Stop::Broken(f)) => Err(f),
@@ -387,6 +396,16 @@ impl Tools {
 
     /// The candidate as Lean is to see it: looked at, without comments, in order.
     pub fn prepare(&self, spec: &Spec, candidate: &Candidate) -> Result<(BTreeMap<String, String>, Modules), Stop> {
+        self.prepare_with(spec, candidate, true)
+    }
+
+    /// Without `look`, only the kernel run stands between a candidate and a verdict. The tests use that.
+    fn prepare_with(
+        &self,
+        spec: &Spec,
+        candidate: &Candidate,
+        look: bool,
+    ) -> Result<(BTreeMap<String, String>, Modules), Stop> {
         let mut files = BTreeMap::new();
         for (path, content) in &candidate.files {
             if !mantis_core::safe_path(path) {
@@ -402,7 +421,7 @@ impl Tools {
                 })));
             }
             let content = text::without_comments(content);
-            match text::look(path, &content) {
+            match if look { text::look(path, &content) } else { Ok(()) } {
                 Ok(()) => {}
                 Err(Refusal::Forbidden(what)) => return Err(Stop::No(Box::new(Verdict::Forbidden { what }))),
                 Err(Refusal::Refused(what)) => return Err(rejected("the text", "a word is not allowed", what)),
@@ -412,7 +431,7 @@ impl Tools {
         let modules =
             text::modules("Solution", &files).map_err(|e| rejected("the files", "they do not fit together", e))?;
         for m in &modules.outside {
-            if spec.modules.order.iter().any(|(s, _)| s == m) || spec.options.may_import(m) {
+            if spec.modules.order.iter().any(|(s, _)| s == m) || spec.options.may_import(m) || !look {
                 continue;
             }
             let why = format!("`import {m}` is not allowed. A candidate may import Spec, Init, Std and its own files.");
@@ -421,9 +440,9 @@ impl Tools {
         Ok((files, modules))
     }
 
-    fn steps(&self, task: &Task, candidate: &Candidate, limits: &Limits) -> Result<Proof, Stop> {
+    fn steps(&self, task: &Task, candidate: &Candidate, limits: &Limits, look: bool) -> Result<Proof, Stop> {
         let spec = self.spec(task, limits)?.map_err(|e| Failure(format!("the specification is not usable: {e}")))?;
-        let (files, modules) = self.prepare(&spec, candidate)?;
+        let (files, modules) = self.prepare_with(&spec, candidate, look)?;
         let work = &limits.work;
         let (source, compiled, full) = (work.join("candidate"), work.join("compiled"), work.join("kernel"));
         for d in [&source, &compiled, &full] {
@@ -445,7 +464,9 @@ impl Tools {
                 return Err(rejected("Lean accepts the files", "there are errors", text));
             }
         };
-        if let Some((path, _)) = files.iter().find(|(_, t)| ["sorry", "admit"].iter().any(|w| text::has_word(t, w))) {
+        if look
+            && let Some((path, _)) = files.iter().find(|(_, t)| ["sorry", "admit"].iter().any(|w| text::has_word(t, w)))
+        {
             let mut text = format!("{path}: the proof is not finished, there is a `sorry` or `admit` in it.\n");
             text += &self.goals_at_holes(&spec, &source, &compiled, &files, limits);
             return Err(rejected("the proof is complete", "it has a `sorry`", text));
@@ -599,17 +620,19 @@ impl Tools {
              (cd gate && \"$LEAN\" -o \"$out/g/Gate.olean\" Gate.lean)\n",
             self.lean.version()
         );
-        let mut build = |dir: &str, to: &str, path: &str, m: &Modules| {
+        let mut build = |dir: &str, to: &str, path: &str, option: &str, m: &Modules| {
             for (module, file) in &m.order {
                 let o = format!("{}.olean", module.replace('.', "/"));
                 if let Some((d, _)) = o.rsplit_once('/') {
                     s += &format!("mkdir -p \"$out/{to}/{d}\"\n");
                 }
-                s += &format!("(cd {dir} && LEAN_PATH=\"{path}:$more\" \"$LEAN\" -o \"$out/{to}/{o}\" {file})\n");
+                s += &format!(
+                    "(cd {dir} && LEAN_PATH=\"{path}:$more\" \"$LEAN\" {option}-o \"$out/{to}/{o}\" {file})\n"
+                );
             }
         };
-        build("spec", "s", "$out/s", &spec.modules);
-        build("candidate", "c", "$out/c:$out/s", modules);
+        build("spec", "s", "$out/s", "-DautoImplicit=false ", &spec.modules);
+        build("candidate", "c", "$out/c:$out/s", "", modules);
         s += "LEAN_PATH=\"$out/g:$out/s:$more\" \"$LEAN\" --run gate/Main.lean export Spec Spec > \"$out/spec\"\n";
         s += &format!(
             "LEAN_PATH=\"$out/g:$out/c:$out/s:$more\" \"$LEAN\" --run gate/Main.lean export Solution Solution \\\n    {} > \"$out/candidate\"\n",
@@ -627,3 +650,7 @@ impl Tools {
         s
     }
 }
+
+#[cfg(test)]
+#[path = "cheats.rs"]
+mod cheats;
