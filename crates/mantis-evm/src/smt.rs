@@ -325,7 +325,7 @@ pub fn find() -> Result<PathBuf, Failure> {
 }
 
 impl Solver {
-    /// Which z3 this is.
+    /// Which z3 this is, if it can be used.
     pub fn identify(&self) -> Result<Trusted, Failure> {
         let out = self.run(&["-version"], String::new(), Duration::from_secs(20)).map_err(Failure)?;
         let version = out.trim().to_string();
@@ -342,7 +342,38 @@ impl Solver {
         }
         let bytes = std::fs::read(&self.program)
             .map_err(|e| Failure(format!("cannot read {}: {e}", self.program.display())))?;
+        self.knows_the_known()?;
         Ok(Trusted { what: "z3".into(), version, sha256: Some(sha256(&bytes)) })
+    }
+
+    /// Asks two questions whose answers are known, in the form that all have: a number that three times is 1 modulo 2^256
+    /// exists, one that twice is 1 does not. This finds a solver that is broken, not one that lies on purpose.
+    fn knows_the_known(&self) -> Result<(), Failure> {
+        let number = T(0);
+        let ask = |times: u8| {
+            let text = format!(
+                "(set-option :produce-models true)\n(set-logic QF_AUFBV)\n(declare-fun t0 () (_ BitVec 256))\n\
+                 (assert (= (bvmul t0 (_ bv{times} 256)) (_ bv1 256)))\n(check-sat)\n(get-value (t0))\n"
+            );
+            self.ask(&Script { text, wanted: vec![number], open: false, hard: false }, Duration::from_secs(20))
+        };
+        let third = ((BigUint::from(1u8) << 257u32) + 1u8) / 3u8;
+        let (one, none) = (ask(3)?, ask(2)?);
+        if one == Answer::Sat(HashMap::from([(number, third)])) && none == Answer::Unsat {
+            return Ok(());
+        }
+        let say = |a: &Answer| match a {
+            Answer::Unsat => "unsat".to_string(),
+            Answer::Sat(m) => m.get(&number).map_or("sat".into(), |v| format!("sat with {v:#x}")),
+            Answer::Unknown(why) => why.clone(),
+        };
+        Err(Failure(format!(
+            "{} cannot be used: of two questions with known answers, a number that three times is 1 modulo 2^256 and one \
+             that twice is 1, it says: {}; {}",
+            self.program.display(),
+            say(&one),
+            say(&none)
+        )))
     }
 
     fn run(&self, args: &[&str], input: String, time: Duration) -> Result<String, String> {

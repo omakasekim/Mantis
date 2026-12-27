@@ -118,8 +118,11 @@ fn read_candidate(read: &Read, c: &Candidate) -> Result<(Program, String), Refus
     Ok((p, NOTES.into()))
 }
 
-fn solver(limits: &Limits) -> Result<Solver, Failure> {
-    Ok(Solver { program: find()?, time: limits.time.max(Duration::from_secs(1)), memory_mb: limits.memory_mb })
+fn solver(limits: &Limits) -> Result<(Solver, Trusted), Failure> {
+    let time = limits.time.max(Duration::from_secs(1));
+    let solver = Solver { program: find()?, time, memory_mb: limits.memory_mb };
+    let z3 = solver.identify()?;
+    Ok((solver, z3))
 }
 
 fn trusted(z3: Trusted) -> Vec<Trusted> {
@@ -238,8 +241,7 @@ impl Evm {
     }
 
     fn decide(&self, task: &Task, candidate: &Candidate, limits: &Limits) -> Result<Verdict, Failure> {
-        let solver = solver(limits)?;
-        let z3 = solver.identify()?;
+        let (solver, z3) = solver(limits)?;
         let read = match read_spec(task) {
             Ok(r) => r,
             Err(e) => return Err(Failure(format!("the specification cannot be used: {e}"))),
@@ -430,7 +432,7 @@ impl Backend for Evm {
             Ok(r) => r,
             Err(e) => return Ok(Err(e)),
         };
-        let solver = solver(limits)?;
+        let (solver, _) = solver(limits)?;
         with_stack(|| {
             let (mut warnings, start) = (vec![], Instant::now());
             for (n, b) in read.file.blocks.iter().enumerate() {

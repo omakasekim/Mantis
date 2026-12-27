@@ -187,3 +187,34 @@ fn a_project_cannot_bring_a_checker_by_a_variable() {
         assert!(started, "{variable}: {said}");
     }
 }
+
+/// This is no protection against malice, but a solver can be broken.
+#[test]
+fn a_solver_that_does_not_know_what_is_known_is_not_asked() {
+    let trap = Trap::new("evm/transfer");
+    let third = "a".repeat(63) + "b";
+    let (right, wrong) = (format!("sat\n((t0 #x{third}))"), format!("sat\n((t0 #x{}))", "a".repeat(64)));
+    let gave_up = "it says: the solver gave up; the solver gave up";
+    // What it answers when it is asked for values, as wherever something bad is looked for, and else.
+    for (values, else_, says) in [
+        ("unsat", "unsat", "it says: unsat; unsat"),
+        // A wrong candidate would be proved by these two: something can happen, it seems, but nothing bad.
+        ("unsat", "sat", "it says: unsat; unsat"),
+        ("unsat", "unknown", "it says: unsat; unsat"),
+        ("unknown", "unsat", gave_up),
+        (right.as_str(), "sat", "it says: sat with 0xaaaa"),
+        (wrong.as_str(), "sat", "it says: sat with 0xaaaa"),
+        ("", "", "ended without an answer"),
+    ] {
+        let version = "case \"$1\" in -version) echo 'Z3 version 4.99.9 - 64 bit'; exit ;; esac";
+        let answer = format!("case \"$(cat)\" in *get-value*) echo '{values}' ;; *) echo '{else_}' ;; esac");
+        trap.program("z3", &format!("#!/bin/sh\n{version}\n{answer}\n"));
+        let z3 = trap.project.join("z3");
+        for args in [&["doctor"][..], &["spec", "check"], &["check"], &["check", "wrong-dirty-address"]] {
+            let mut c = trap.mantis(&trap.project, args);
+            let (code, said) = run(c.env("MANTIS_Z3", &z3).env("PATH", "/usr/bin:/bin"));
+            assert_eq!(code, Some(2), "{args:?} with {values:?} and {else_:?}: {said}");
+            assert!(said.contains("cannot be used: of two questions") && said.contains(says), "{args:?}: {said}");
+        }
+    }
+}

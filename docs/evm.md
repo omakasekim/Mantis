@@ -123,6 +123,8 @@ sentence about it.
   compared with the specification by code that knows nothing of z3. If they disagree, there is no proof but an error. If
   no call can be made up that surely meets everything a part requires, the proof says that it was not compared.
   `mantis fuzz` does the same as often as wanted, until its time is over.
+- Before each check z3 gets two questions with known answers, one that has a solution and one that has none. If it is
+  broken so badly that it does not know them, nothing is checked with it.
 - Values z3 finds for a failure are run in revm. Only if the run breaks a statement, the counterexample is called
   confirmed.
 - The tests compare the reading of each instruction with revm on thousands of random programs and on corner values,
@@ -164,7 +166,7 @@ Each proof lists those that apply to it.
 8. **The fork** is the one the specification names; `osaka` if it names none.
 
 Trusted are z3, this program, and the compiler that made it. z3 writes no proof here that a smaller program could
-check: an error in z3 that answers `unsat` wrongly would not be noticed, except by the runs in revm.
+check: an error in z3 that answers `unsat` wrongly is noticed only if one of the runs in revm meets it.
 
 ## Where it ends
 
