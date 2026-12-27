@@ -126,7 +126,11 @@ Each proof lists those that apply to it.
    depth of calls does not matter. It also means that a contract that sends ether or calls a token cannot be proved.
 5. **Storage** is that of the account in whose name the code runs. Behind a proxy that is the proxy's.
 6. **Invariants of the contract** are taken to hold before each call. That they hold after deployment has to be looked
-   at separately, and a part with `requires`, or a missing `otherwise`, leaves calls that could break them.
+   at separately. They may speak only of storage, `self`, `selfbalance`, `timestamp` and `blocknumber`, and it is shown
+   that they stay true when the last three grow; `caller == owner` as an invariant would hide every other caller. The
+   balance grows without a call when somebody forces ether on the contract. That it does not shrink is assumed: the
+   account has no key, and is no proxy for other code. Before a call, `selfbalance` in an invariant is the balance
+   without the value of the call. A part with `requires`, or a missing `otherwise`, leaves calls that could break them.
 7. **Calldata** has at most 2^32 bytes. Code has at most 24576.
 8. **The fork** is the one the specification names; `osaka` if it names none.
 

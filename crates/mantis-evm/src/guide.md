@@ -69,6 +69,21 @@ Below it, in any order and number:
 `ensures`, `emits` and `invariant` a variable has its value afterwards, and `old(...)` gives the one before.
 Failing means REVERT as well as any way the machine stops a program, except for lack of gas.
 
+## Balance and invariants
+
+`selfbalance` is what the contract has during the call. The value sent is in it from the start, and as no code that sends
+ether can be proved, it is the same at the end. An `invariant` is about the time between calls: before a call it means the
+balance without the value of this call, and after it the whole balance. So a contract that holds ether for others says
+
+```
+invariant sum(credit) <= selfbalance
+```
+
+and `deposit` keeps it if it adds `callvalue`, or less, to somebody's credit. With `==` it would be refused: anybody can
+send ether without calling the contract. For the same reason an invariant can say `lastPaid <= timestamp`, which stays
+true as time goes on, but cannot speak of `caller`, `callvalue`, calldata, transient storage, `old`, or the balance of
+others: these are different in the next call.
+
 ## Expressions
 
 - `+ - * ** / %` on whole numbers of any size; dividing by zero gives zero. `& | ^ ~ << >>` on numbers that are not

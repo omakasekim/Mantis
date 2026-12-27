@@ -16,6 +16,7 @@ largest:
   DUP1 PUSH 32 SHR PUSH fail JUMPI              // len first
   DUP1 PUSH 5 SHL DUP3 ADD                      // end len first
   CALLDATASIZE LT PUSH fail JUMPI               // len first
+  DUP1 ISZERO PUSH fail JUMPI                   // len first
   DUP2 CALLDATALOAD                             // m len first
   PUSH0 SWAP1                                   // m idx len first
   PUSH 1                                        // i m idx len first
@@ -30,7 +31,7 @@ loop:                                           // i m idx len first
   @invariant[largest] 0 <= idx && idx < i && xs[idx] == m
   @invariant[largest] forall k in 0..i: xs[k] <= m
   @decreases len - i
-  DUP4 DUP2 EQ PUSH done JUMPI
+  DUP4 DUP2 PUSH 1 ADD LT ISZERO PUSH done JUMPI
   DUP1 PUSH 5 SHL DUP6 ADD CALLDATALOAD         // val i m idx len first
   DUP3 DUP2 GT PUSH update JUMPI
   POP

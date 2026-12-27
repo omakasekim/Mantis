@@ -1,0 +1,23 @@
+contract Vault
+
+storage mapping(address => uint256) credit at 0
+
+event Deposited(address indexed who, uint256 amount)
+
+// Not `==`: anybody can send ether to a contract without calling it.
+invariant sum(credit) <= selfbalance
+
+function deposit(address who)
+  modifies credit[who]
+  ensures credit[who] == old(credit[who]) + callvalue
+  emits Deposited(who, callvalue)
+
+function pass(address to, uint256 amount)
+  reverts when callvalue != 0
+  reverts when amount > credit[caller]
+  modifies credit[caller], credit[to]
+  ensures to != caller ==> credit[to] == old(credit[to]) + amount
+  ensures to != caller ==> credit[caller] == old(credit[caller]) - amount
+  ensures to == caller ==> credit[to] == old(credit[to])
+
+otherwise reverts

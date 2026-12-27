@@ -170,6 +170,12 @@ fn assumptions(file: &File, code: &[u8], hashes: bool) -> Vec<String> {
     }
     if !file.invariants.is_empty() {
         v.push("The invariants of the contract are taken to hold before a call and shown to hold after it. That they hold after deployment is not checked.".into());
+        if file.invariants.iter().any(|e| {
+            let s = e.to_string();
+            s.contains("balance")
+        }) {
+            v.push("Where an invariant speaks of the balance of the contract, before a call it means the balance without the value of the call. Between calls that balance can only grow: nothing but this code spends it, so the account has no key of its own and is no proxy for other code.".into());
+        }
         if !all {
             v.push("A call that is not covered could break the invariants of the contract.".into());
         }
@@ -512,6 +518,18 @@ fn about_part(p: &crate::block::Part, solver: &Solver) -> Result<Result<Vec<Stri
     for d in &p.spec.duties {
         if ask(&d.hyps, d.goal)? != Answer::Unsat {
             return Ok(Err(format!("{}: it could not be shown that this ends, so it means nothing", d.name)));
+        }
+    }
+    for d in &p.duties {
+        match ask(&d.hyps, d.goal)? {
+            Answer::Unsat => {}
+            Answer::Sat(_) => {
+                return Ok(Err(format!(
+                    "it could not be shown that {}. Say `<=` and not `==` where it speaks of `selfbalance` or the time",
+                    d.name
+                )));
+            }
+            Answer::Unknown(_) => w.push(format!("it is not known whether {}.", d.name)),
         }
     }
     let no = a.bool(false);

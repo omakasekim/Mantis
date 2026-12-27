@@ -157,6 +157,10 @@ impl Maker<'_> {
             let v = self.number(256);
             i.env.insert("callvalue".into(), v);
         }
+        // The value has arrived when the code begins.
+        let value = i.env.get("callvalue").cloned().unwrap_or_default();
+        let more = if self.r.below(2) == 0 { self.number(80) } else { BigUint::default() };
+        i.balances.insert(i.env["self"].clone(), (value + more).min(mask(256)));
         // Slots the specification looks at get values; which slots these are can depend on such values.
         let a = self.part.a;
         for _ in 0..2 {
@@ -188,6 +192,9 @@ impl Maker<'_> {
             }
             if wrong.is_empty() {
                 break;
+            }
+            if self.r.below(2) == 0 {
+                i.balances.insert(i.env["self"].clone(), mask(256));
             }
             for h in wrong {
                 self.mend(h, &mut i);

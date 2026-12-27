@@ -443,6 +443,78 @@ impl<'a> Spec<'a> {
     }
 }
 
+/// The invariants of the contract. What is shown after one call is taken for granted before the next, by anybody
+/// and at any time, so they may speak only of what is still there then.
+impl<'a> Spec<'a> {
+    /// The invariants in a state, with the balance the contract has at that time. In the state `before` a call
+    /// nothing else is in the terms, so that what they speak of can be seen there.
+    pub fn invariants(&self, now: State, before: bool) -> R<Vec<T>> {
+        let a = self.a;
+        let other = State { storage: a.var("old_storage", Sort::Words), transient: a.var("old", Sort::Words) };
+        // Without names: a parameter called like a variable of the contract is something else.
+        let cx = self.cx(other, Look::state(now));
+        let mut out = vec![];
+        for e in &self.file.invariants {
+            let t = cx.truth(e)?;
+            for x in if before { a.reachable(&[t]) } else { vec![] } {
+                let named = self.env.named().into_iter().find(|n| n.1 == x).map(|n| n.0);
+                let no = |what: String, help: &str| {
+                    let d = "an invariant is taken to hold before the next call as well";
+                    Err(Diag::new(e.pos, format!("{what}, but {d}")).help(help.to_string()))
+                };
+                if let Some(n) = named.filter(|n| !["self", "timestamp", "blocknumber"].contains(n)) {
+                    return no(
+                        format!("`{n}` is another one in each call"),
+                        "say it in `requires`, `reverts when` or `ensures`",
+                    );
+                }
+                if x == self.env.calldata {
+                    return no("calldata is another one in each call".into(), "say it in `requires` or `reverts when`");
+                }
+                if x == now.transient {
+                    return no("transient storage is empty after a transaction".into(), "say it in `ensures`");
+                }
+                if x == other.storage || x == other.transient {
+                    return no("`old` is a moment of one call".into(), "say it in `ensures`");
+                }
+                if let Node::App(Fun::Balance, v, _) = &*a.node(x)
+                    && v[0] != self.env.this
+                {
+                    return no("the balance of others can change at any time".into(), "only `selfbalance` can be used");
+                }
+            }
+            out.push(t);
+        }
+        Ok(out)
+    }
+
+    pub fn own_balance(&self) -> T {
+        self.a.app(Fun::Balance, &[self.env.this], 256)
+    }
+
+    /// Between two calls time goes on, and anybody can send ether without a call. The invariants must bear that.
+    pub fn lasting(&self, now: State) -> R<Vec<Duty>> {
+        let a = self.a;
+        let all = self.invariants(now, true)?;
+        let grows = [self.own_balance(), self.env.timestamp, self.env.number];
+        let later: Vec<(T, T)> = grows.iter().map(|t| (*t, a.var("later", Sort::Bv(256)))).collect();
+        let mut hyps = all.clone();
+        hyps.extend(later.iter().map(|(x, y)| a.ule(*x, *y)));
+        let mut out = vec![];
+        for (e, t) in self.file.invariants.iter().zip(&all) {
+            let goal = a.replace(*t, &mut later.iter().copied().collect(), &[]);
+            if goal != *t {
+                out.push(Duty {
+                    name: format!("invariant {e} stays true when time goes on and when ether is sent without a call"),
+                    hyps: hyps.clone(),
+                    goal,
+                });
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// Names of functions called anywhere in the expression.
 fn called(e: &Expr) -> Vec<String> {
     let mut out = vec![];

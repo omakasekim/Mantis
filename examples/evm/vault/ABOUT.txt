@@ -1,0 +1,1 @@
+A contract that never owes more ether than it has.

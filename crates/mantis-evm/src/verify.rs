@@ -13,6 +13,7 @@ use crate::eval::{Eval, Model, Val};
 use crate::exec::{End, Exec, Goal, Kind, Path, Stop};
 use crate::fuzz::fuzz_part;
 use crate::lang::{Block, Call, File, R as Parsed};
+use crate::run::Ending;
 use crate::run::Input;
 use crate::smt::{Answer, Mode, Script, Solver};
 use crate::spec::{Spec, V, show_number, signature};
@@ -146,7 +147,7 @@ fn check_part(part: &Part, program: &Program, solver: &Solver) -> Result<Report,
             return Ok(report);
         }
     });
-    for d in &part.spec.duties {
+    for d in part.spec.duties.iter().chain(&part.duties) {
         let mut path = start.clone();
         path.conds = d.hyps.clone();
         goals.insert(0, Goal { name: d.name.clone(), hyps: d.hyps.clone(), goal: d.goal, path });
@@ -693,13 +694,15 @@ fn explain(
         }
     }
     let mut last = None;
+    let mut endless = false;
     for v in tries {
         let mut m = fill(part, &v);
         let mut terms = g.hyps.clone();
         terms.push(g.goal);
         part.note_hashes(&mut m, &terms);
         let input = input_of(part, &m);
-        let (judged, _) = part.judge(&program.code, &input, &m.preimages).map_err(Trouble::Spec)?;
+        let (judged, out) = part.judge(&program.code, &input, &m.preimages).map_err(Trouble::Spec)?;
+        endless |= out.ending == Ending::OutOfGas;
         let mut values = part.describe(&input, &m);
         if let Judgement::Broken(all, how) = judged {
             // A run can break several statements: this one's own, if it is among them.
@@ -729,7 +732,12 @@ fn explain(
         Outcome::Refuted(Counterexample {
             values,
             confirmed: false,
-            explanation: "the solver found these values, but a run with them did not show the failure".into(),
+            explanation: if endless {
+                "a run with these values uses up all of its gas: it may go round in a loop for ever"
+            } else {
+                "the solver found these values, but a run with them did not show the failure"
+            }
+            .into(),
         })
     } else {
         Outcome::Unknown(format!(

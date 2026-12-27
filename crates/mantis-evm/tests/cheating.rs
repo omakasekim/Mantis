@@ -344,3 +344,64 @@ fn statements_about_all_elements() {
     refused(spec, &asm(""), "ensures 1");
     refused(spec, &asm("@invariant forall k in 0..stack[0] + 1: xs[k] != 0"), "invariant 2");
 }
+
+/// An invariant is believed before every call, so it must not say what only this call is known to be like.
+#[test]
+fn invariants_that_would_hide_calls() {
+    let about = |what: &str| -> Result<Vec<String>, String> {
+        let spec = format!(
+            "contract C\nstorage uint256 n at 0\nstorage address owner at 1\ntransient bool busy at 0\ninvariant {what}\nentry any\n  may revert\n  modifies n"
+        );
+        let task = Task {
+            name: "t".into(),
+            backend: "evm".into(),
+            spec: BTreeMap::from([("a.evmspec".to_string(), spec)]),
+            notes: String::new(),
+        };
+        let limits = Limits { time: Duration::from_secs(20), memory_mb: 2000, work: std::env::temp_dir() };
+        let r = Evm.check_spec(&task, &limits).unwrap();
+        // What `check_spec` refuses is never proved either.
+        if r.is_err() {
+            let c = Candidate { files: BTreeMap::from([("code.easm".to_string(), "STOP".to_string())]) };
+            assert!(!matches!(Evm.check(&task, &c, &limits), Ok(Verdict::Proved(_))), "{what}");
+        }
+        r
+    };
+    for (what, why) in [
+        ("caller == owner", "`caller`"),
+        ("callvalue == 0", "`callvalue`"),
+        ("calldata.size == 0", "`calldata.size`"),
+        ("calldata.word(0) == 0", "calldata"),
+        ("n < gasprice", "`gasprice`"),
+        ("!busy", "transient"),
+        ("n == old(n)", "`old`"),
+        ("n <= balance(owner)", "balance of others"),
+        ("n == selfbalance", "it could not be shown"),
+        ("selfbalance < 100", "it could not be shown"),
+        ("timestamp < 2000000000", "it could not be shown"),
+    ] {
+        let e = about(what).expect_err(what);
+        assert!(e.contains(why), "{what}: {e}");
+    }
+    for what in
+        ["n <= selfbalance", "n <= balance(self)", "n <= timestamp", "n < 5 || blocknumber > 9", "owner != self"]
+    {
+        about(what).unwrap_or_else(|e| panic!("{what}: {e}"));
+    }
+}
+
+/// A parameter with the name of a variable is not that variable in an invariant.
+#[test]
+fn a_parameter_does_not_change_the_invariants() {
+    let spec = "storage uint256 n at 0\ninvariant n < 5\nfunction f(uint256 n)\n  modifies everything";
+    refused(spec, "PUSH 4 CALLDATALOAD PUSH0 SSTORE STOP", "invariant of the contract");
+}
+
+/// The value of a call is in the balance already when the code begins.
+#[test]
+fn the_value_of_the_call_counts_once() {
+    let spec = "storage uint256 n at 0\ninvariant n <= selfbalance\nentry any\n  modifies n\n  ensures true";
+    proved(spec, "PUSH0 SLOAD CALLVALUE ADD PUSH0 SSTORE");
+    refused(spec, "PUSH0 SLOAD CALLVALUE ADD CALLVALUE ADD PUSH0 SSTORE", "invariant of the contract");
+    refused(spec, "PUSH0 SLOAD PUSH 1 ADD PUSH0 SSTORE", "invariant of the contract");
+}

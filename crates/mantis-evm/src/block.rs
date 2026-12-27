@@ -10,7 +10,7 @@ use crate::eval::{Eval, Model, Undecided, Val};
 use crate::facts::Bounded;
 use crate::lang::*;
 use crate::run::{Ending, Input, Outcome, run};
-use crate::spec::{Cx, Log, Look, Place, Spec, State, V, show_number, show_value, signature};
+use crate::spec::{Cx, Duty, Log, Look, Place, Spec, State, V, show_number, show_value, signature};
 use crate::term::{Arena, Fun, Node, Sort, T, keccak, to_bytes};
 
 /// What `modifies` allows to change.
@@ -36,6 +36,8 @@ pub struct Part<'s, 'a> {
     pub cx: Cx<'s, 'a>,
     /// Which calls it is about, `requires`, and the invariants of the contract.
     pub hyps: Vec<T>,
+    /// What the invariants of the contract have to bear between calls.
+    pub duties: Vec<Duty>,
     pub must_revert: T,
     pub may_revert: T,
     allowed: Vec<Allowed>,
@@ -72,9 +74,20 @@ impl<'s, 'a> Part<'s, 'a> {
             let v = cx.value(e)?;
             cx.names.push((n.clone(), v));
         }
-        for e in block.requires.iter().chain(&spec.file.invariants) {
+        for e in &block.requires {
             hyps.push(cx.truth(e)?);
         }
+        // The value of the call has been added to the balance already; the invariants speak of the time before.
+        let balance = spec.own_balance();
+        let before = a.sub(balance, spec.env.callvalue);
+        for t in spec.invariants(pre, true)? {
+            let then = a.replace(t, &mut [(balance, before)].into_iter().collect(), &[]);
+            if then != t {
+                hyps.push(a.ule(spec.env.callvalue, balance));
+            }
+            hyps.push(then);
+        }
+        let duties = spec.lasting(pre)?;
         let any = |v: &[Expr]| -> R<T> {
             let mut all = vec![];
             for e in v {
@@ -103,7 +116,7 @@ impl<'s, 'a> Part<'s, 'a> {
         };
         let bounded = vec![Bounded { arr: env.calldata, size: env.size, least }];
         let after = (state("storage_after"), a.var("returned", Sort::Bytes), a.var("returned_size", Sort::Bv(256)));
-        let part = Part { a, spec, block, pre, cx, hyps, must_revert, may_revert, allowed, bounded, after };
+        let part = Part { a, spec, block, pre, cx, hyps, must_revert, may_revert, allowed, bounded, after, duties };
         // Errors in what is looked at only after a run should be known before one.
         let (post, mem, len) = part.after;
         part.statements(true, post, (mem, a.word(0), len), Some(&[]))?;
@@ -189,8 +202,8 @@ impl<'s, 'a> Part<'s, 'a> {
         for (i, e) in b.ensures.iter().enumerate() {
             out.push((format!("ensures {}: {}", i + 1, short(e)), cx.truth(e)?));
         }
-        for e in &self.spec.file.invariants {
-            out.push((format!("invariant of the contract: {}", short(e)), cx.truth(e)?));
+        for (e, t) in self.spec.file.invariants.iter().zip(self.spec.invariants(post, false)?) {
+            out.push((format!("invariant of the contract: {}", short(e)), t));
         }
         if let Some(f) = self.frame(post) {
             out.push(("only what `modifies` names has changed".into(), f));

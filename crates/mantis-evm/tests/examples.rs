@@ -98,3 +98,8 @@ fn solidity() {
 fn largest() {
     example("largest");
 }
+
+#[test]
+fn vault() {
+    example("vault");
+}
