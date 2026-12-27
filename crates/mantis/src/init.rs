@@ -18,6 +18,19 @@ pub struct Example {
     pub folders: BTreeMap<&'static str, Files>,
 }
 
+/// Good to begin with, one for each backend: short, soon checked, and it shows what a proof is worth.
+const FIRST: [(&str, &str); 4] =
+    [("evm", "transfer"), ("lean", "sum-list"), ("verus", "mod-add"), ("aeneas", "mod-add")];
+
+/// The example for somebody who named none: of those whose backend is ready, the best to begin with.
+pub fn first<'a>(known: &[&'a Example], mut ready: impl FnMut(&str) -> bool) -> Option<&'a Example> {
+    let mut known = known.to_vec();
+    known.sort_by_key(|e| FIRST.iter().position(|f| *f == (e.backend, e.name)).unwrap_or(FIRST.len()));
+    // To ask a backend can take seconds, so each is asked once.
+    let mut asked = BTreeMap::new();
+    known.into_iter().find(|e| *asked.entry(e.backend).or_insert_with(|| ready(e.backend)))
+}
+
 /// The examples in the program: `examples/<backend>/<name>/<folder>/<path>`.
 pub fn examples() -> Vec<Example> {
     of(examples::FILES)
@@ -157,5 +170,26 @@ mod tests {
         make(d.path(), "a", "evm", Some(&all[0])).unwrap();
         assert_eq!(std::fs::read_to_string(d.path().join("candidate/src/x.asm")).unwrap(), "x");
         assert!(d.path().join("wrong-1/x.asm").exists());
+    }
+
+    #[test]
+    fn the_first_example_is_one_to_begin_with() {
+        let all = examples();
+        let known: Vec<&Example> = all.iter().collect();
+        for (backend, name) in FIRST {
+            let e = first(&known, |b| b == backend).unwrap();
+            assert_eq!((e.backend, e.name), (backend, name));
+            assert!(e.folders.contains_key("good") && e.folders.keys().any(|f| f.starts_with("wrong")));
+        }
+        assert_eq!(first(&known, |_| true).unwrap().name, "transfer");
+        let mut asked = Vec::new();
+        assert!(
+            first(&known, |b| {
+                asked.push(b.to_string());
+                false
+            })
+            .is_none()
+        );
+        assert_eq!(asked, ["evm", "lean", "verus", "aeneas"]);
     }
 }

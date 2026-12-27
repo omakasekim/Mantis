@@ -497,8 +497,8 @@ fn make(here: &Path, a: InitArgs, tools: &Tools) -> Result<u8, String> {
         }
         // The first one that works on this computer, so that the first steps end with a proof.
         (None, None) => {
-            let ready = |e: &&&init::Example| tools.backend(e.backend).is_ok_and(|b| b.available().is_ok());
-            Some(*known.iter().find(ready).ok_or(
+            let ready = |name: &str| tools.backend(name).is_ok_and(|b| b.available().is_ok());
+            Some(init::first(&known, ready).ok_or(
                 "no backend is ready, so there is no example to begin with. `mantis doctor` says what is missing",
             )?)
         }
@@ -541,6 +541,9 @@ fn look(here: &Path, asked: bool, json: bool, tools: &Tools) -> Result<u8, Strin
     // Outside of any project the computer alone is looked at.
     let inside = here.canonicalize().is_ok_and(|h| h.ancestors().any(|d| d.join(CONFIG).is_file()));
     let project = (inside || asked).then(|| Project::find(here));
+    if std::io::stderr().is_terminal() {
+        eprintln!("Looking at the checkers. This takes some seconds.");
+    }
     let found = doctor::look(&tools.backends, project.as_ref());
     let bad = found.iter().any(|f| f.state == Found::Missing);
     if json {

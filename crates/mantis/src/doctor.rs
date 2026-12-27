@@ -31,7 +31,12 @@ pub fn look(backends: &[Arc<dyn Backend>], project: Option<&Result<Project, Stri
     let mut add = |state, what: &str, detail: String| out.push(Finding { state, what: what.into(), detail });
     let opened = project.and_then(|p| p.as_ref().ok());
     let needed = opened.map(|p| p.config.task.backend.as_str());
-    let found: Vec<_> = backends.iter().map(|b| (b.name(), b.available())).collect();
+    // Side by side: some have a library of a gigabyte to hash.
+    let found: Vec<_> = std::thread::scope(|s| {
+        let asked: Vec<_> = backends.iter().map(|b| (b.name(), s.spawn(|| b.available()))).collect();
+        let gone = |_| Err(mantis_core::Failure("the look at it ended in the middle".into()));
+        asked.into_iter().map(|(n, t)| (n, t.join().unwrap_or_else(gone))).collect()
+    });
     let any = found.iter().any(|f| f.1.is_ok());
     for (name, a) in &found {
         match a {
