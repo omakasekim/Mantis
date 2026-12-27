@@ -41,7 +41,10 @@ cp docs/*.md "$folder/docs/"
 cp scripts/install.sh "$folder/"
 mkdir -p "$out"
 # Without the name of whoever packs it.
-if tar --version 2>/dev/null | grep -q GNU; then owner=(--owner=0 --group=0 --numeric-owner); else owner=(--uid 0 --gid 0 --uname '' --gname ''); fi
+case $(tar --version 2>/dev/null) in
+    *GNU*) owner=(--owner=0 --group=0 --numeric-owner) ;;
+    *) owner=(--uid 0 --gid 0 --uname '' --gname '') ;;
+esac
 COPYFILE_DISABLE=1 tar -C "$work" "${owner[@]}" -czf "$out/$name.tar.gz" "$name"
 python3 -I scripts/gate-scan.py names "$out/$name.tar.gz"
 (cd "$out" && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi >"$name.tar.gz.sha256")

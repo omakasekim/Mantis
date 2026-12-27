@@ -42,6 +42,7 @@ done
 expect 0 mantis bundle --candidate candidate -o proof.mantis
 expect 3 mantis recheck proof.mantis
 expect 0 mantis recheck --task-hash "$hash" proof.mantis
-echo >>proof.mantis/spec/"$(ls proof.mantis/spec | head -1)"
+spec=(proof.mantis/spec/*)
+echo >>"${spec[0]}"
 expect 1 mantis recheck --task-hash "$hash" proof.mantis
 echo "smoke: init, approve, check, bundle and recheck work"

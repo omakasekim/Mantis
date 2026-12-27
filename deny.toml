@@ -1,16 +1,21 @@
-# Which dependencies Mantis may have (cargo-deny).
+# Which dependencies Mantis may have. `cargo deny check` looks (https://github.com/EmbarkStudios/cargo-deny).
 [advisories]
-yanked = "warn"
+yanked = "deny"
+ignore = [
+    # Every version of revm brings it along, for signatures. Mantis neither makes nor checks any, and has no secrets.
+    { id = "RUSTSEC-2026-0387", reason = "timing of secret numbers in crypto-bigint, which is never called" },
+]
 
 [licenses]
 # Only licences that allow Mantis to be passed on under its own.
+unused-allowed-license = "allow"
 allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0"]
 
 [licenses.private]
 ignore = true
 
 [bans]
-multiple-versions = "warn"
+multiple-versions = "allow"
 wildcards = "deny"
 allow-wildcard-paths = true
 
