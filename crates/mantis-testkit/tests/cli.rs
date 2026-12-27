@@ -67,6 +67,20 @@ fn approving_at_a_terminal() {
     p.run(&["check"]).is(2).says("no folder");
 }
 
+/// The programs that keep an agent from the project and end it, if the search path leads into the project.
+#[test]
+fn what_looks_after_an_agent_does_not_come_from_the_project() {
+    let p = Project::new(&agent(&["right"], ""));
+    let marker = p.path("marker");
+    for name in ["ps", "bwrap", "sandbox-exec", "kill", "xargs"] {
+        let program = p.path("p").join(name);
+        std::fs::write(&program, format!("#!/bin/sh\necho {name} >>'{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    output(p.command(&["prove"]).env("PATH", ".:/usr/bin:/bin")).is(0);
+    assert!(!marker.exists(), "started: {:?}", std::fs::read_to_string(&marker));
+}
+
 #[test]
 fn hostile_text_in_a_specification_does_not_reach_the_terminal() {
     let p = Project::new("");

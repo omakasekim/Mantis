@@ -195,10 +195,8 @@ pub fn see<'a>(first: &'a Path, spec: &'a Spec) -> Vec<&'a Path> {
 
 impl Tools {
     pub fn new(mut setup: Setup) -> Result<Tools, Failure> {
+        setup.libraries.extend(mantis_core::all_named_in("MANTIS_LEAN_PATH")?);
         let lean = toolchain::find(setup.toolchain.as_deref())?;
-        if let Some(p) = std::env::var_os("MANTIS_LEAN_PATH") {
-            setup.libraries.extend(std::env::split_paths(&p).filter(|p| !p.as_os_str().is_empty()));
-        }
         let folder = Folder::new("mantis-lean-").map_err(|e| Failure(format!("no folder for temporary files: {e}")))?;
         let mut tools = Tools {
             setup,

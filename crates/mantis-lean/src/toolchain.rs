@@ -2,13 +2,15 @@
 
 use std::path::{Path, PathBuf};
 
-use mantis_core::{Failure, Trusted, sha256};
+use mantis_core::{Failure, Trusted, named_in, sha256};
 
 /// Earlier kernels have accepted proofs of `False` (lean4#14806, #14807 and #14838 were the last to be repaired).
 pub const OLDEST: (u32, u32, u32) = (4, 33, 1);
 
 pub const HOW_TO_GET: &str = "install elan (https://github.com/leanprover/elan) and run \
      `elan toolchain install leanprover/lean4:v4.33.1`, or set MANTIS_LEAN_TOOLCHAIN to the folder of a toolchain";
+
+const NANODA: &str = "MANTIS_NANODA";
 
 #[derive(Clone, Debug)]
 pub struct Toolchain {
@@ -59,14 +61,12 @@ fn release(folder: &str) -> Option<(u32, u32, u32)> {
     n.next().is_none().then_some(v)
 }
 
-fn elan_toolchains() -> Vec<PathBuf> {
-    let home = std::env::var_os("ELAN_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".elan")));
-    let Some(dir) = home.and_then(|h| std::fs::read_dir(h.join("toolchains")).ok()) else { return Vec::new() };
+fn elan_toolchains() -> Result<Vec<PathBuf>, Failure> {
+    let home = named_in("ELAN_HOME")?.or(named_in("HOME")?.map(|h| h.join(".elan")));
+    let Some(dir) = home.and_then(|h| std::fs::read_dir(h.join("toolchains")).ok()) else { return Ok(Vec::new()) };
     let mut all: Vec<PathBuf> = dir.filter_map(|e| Some(e.ok()?.path())).collect();
     all.sort();
-    all
+    Ok(all)
 }
 
 /// The version as the program itself says it.
@@ -91,10 +91,11 @@ fn hash_of(what: &str, version: &str, path: &Path) -> Result<Trusted, String> {
 
 /// The toolchain in this folder, or the one of `MANTIS_LEAN_TOOLCHAIN`, or the newest release of elan.
 pub fn find(named: Option<&Path>) -> Result<Toolchain, Failure> {
-    let named = named.map(Path::to_path_buf);
-    let root = match named.or_else(|| std::env::var_os("MANTIS_LEAN_TOOLCHAIN").map(PathBuf::from)) {
+    // `second` looks at these as well, and has no words for what is wrong with them.
+    let (elan, _) = (elan_toolchains()?, named_in(NANODA)?);
+    let root = match named.map(|p| Ok(Some(p.to_path_buf()))).unwrap_or_else(|| named_in("MANTIS_LEAN_TOOLCHAIN"))? {
         Some(r) => r,
-        None => elan_toolchains()
+        None => elan
             .into_iter()
             .filter_map(|p| Some((release(p.file_name()?.to_str()?)?, p)))
             .filter(|(v, p)| *v >= OLDEST && p.join("bin/lean").exists())
@@ -199,8 +200,8 @@ impl Second {
 /// nanoda from `MANTIS_NANODA`, or what the toolchain brings itself. Toolchains before 4.35 bring none, and any later
 /// nanoda can read what they write. `format` is the version of the text.
 pub fn second(lean: &Toolchain, format: &str) -> Option<Second> {
-    if let Some(p) = std::env::var_os("MANTIS_NANODA") {
-        return if p.is_empty() { None } else { nanoda(Path::new(&p)) };
+    if std::env::var_os(NANODA).is_some() {
+        return nanoda(&named_in(NANODA).ok()??);
     }
     let own = lean.root.join("bin");
     if let Some(s) = nanoda(&own.join("nanoda_bin")).or_else(|| con_ron(&own.join("con-ron"), lean)) {
@@ -209,7 +210,7 @@ pub fn second(lean: &Toolchain, format: &str) -> Option<Second> {
     if format != "3.1.0" {
         return None;
     }
-    elan_toolchains().into_iter().rev().find_map(|t| nanoda(&t.join("bin/nanoda_bin")))
+    elan_toolchains().ok()?.into_iter().rev().find_map(|t| nanoda(&t.join("bin/nanoda_bin")))
 }
 
 fn help(program: &Path) -> Option<String> {

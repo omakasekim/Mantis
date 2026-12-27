@@ -15,11 +15,7 @@ pub fn kind() -> Result<&'static str, String> {
 }
 
 pub fn on_path(program: &str) -> bool {
-    let there = |p: &Path| p.is_file();
-    if program.contains('/') {
-        return there(Path::new(program));
-    }
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| there(&d.join(program))))
+    if program.contains('/') { Path::new(program).is_file() } else { mantis_core::on_path(program).is_some() }
 }
 
 /// The command, started so that it can read but not change what is below `root`.
@@ -27,7 +23,9 @@ pub fn read_only(root: &Path, argv: Vec<String>) -> Result<Vec<String>, String> 
     let how = kind()?;
     let path = root.to_str().ok_or("the path of the project is not UTF-8")?;
     let mut out: Vec<String> = if how == "bwrap" {
-        ["bwrap", "--die-with-parent", "--dev-bind", "/", "/", "--ro-bind", path, path, "--"].map(String::from).into()
+        let bwrap = mantis_run::bubblewrap().ok_or("bubblewrap is gone")?;
+        let args = ["--die-with-parent", "--dev-bind", "/", "/", "--ro-bind", path, path, "--"].map(String::from);
+        std::iter::once(bwrap.to_string_lossy().into_owned()).chain(args).collect()
     } else {
         if path.contains(['"', '\\']) {
             return Err("the path of the project has a quote or a backslash in it".into());

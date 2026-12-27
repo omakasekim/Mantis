@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use mantis_core::{Failure, Trusted, sha256};
+use mantis_core::{Failure, Trusted, named_in, sha256};
 use mantis_run::Job;
 
 /// The release that the tests of Mantis run with.
@@ -56,10 +56,10 @@ fn hash(what: &str, version: &str, path: &Path) -> Result<Trusted, String> {
 }
 
 fn folder(variable: &str, what: &str) -> Result<PathBuf, String> {
-    let p = std::env::var_os(variable)
-        .filter(|p| !p.is_empty())
+    let p = named_in(variable)
+        .map_err(|f| f.0)?
         .ok_or_else(|| format!("{what} is not here ({variable} is not set): {HOW_TO_GET}"))?;
-    PathBuf::from(&p).canonicalize().map_err(|e| format!("{variable} names {}: {e}", Path::new(&p).display()))
+    p.canonicalize().map_err(|e| format!("{variable} names {}: {e}", p.display()))
 }
 
 /// The first line that a program prints about itself.

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use mantis_core::{Failure, Trusted, sha256};
+use mantis_core::{Failure, Trusted, named_in, on_path, sha256};
 use mantis_run::{Done, Job};
 use serde::Deserialize;
 
@@ -38,21 +38,19 @@ fn hash(what: &str, version: &str, path: &Path) -> Result<Trusted, String> {
     Ok(Trusted { what: what.into(), version: version.into(), sha256: Some(sha256(&bytes)) })
 }
 
-fn on_path(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(|p| p.is_file())
-}
-
 pub fn find() -> Result<Verus, Failure> {
-    let root = match std::env::var_os("MANTIS_VERUS") {
-        Some(r) => PathBuf::from(r),
+    let root = match named_in("MANTIS_VERUS")? {
+        Some(r) => r,
         None => on_path("verus")
             .and_then(|p| Some(p.canonicalize().ok()?.parent()?.to_path_buf()))
             .ok_or_else(|| Failure(format!("Verus is not here: {HOW_TO_GET}")))?,
     };
-    open(&root).map_err(Failure)
+    let rust = named_in("MANTIS_VERUS_RUST")?;
+    let rustup = named_in("RUSTUP_HOME")?.or(named_in("HOME")?.map(|h| h.join(".rustup")));
+    open(&root, rust, rustup).map_err(Failure)
 }
 
-fn open(root: &Path) -> Result<Verus, String> {
+fn open(root: &Path, rust: Option<PathBuf>, rustup: Option<PathBuf>) -> Result<Verus, String> {
     let root = root.canonicalize().map_err(|e| format!("{}: {e}; {HOW_TO_GET}", root.display()))?;
     for f in ["rust_verify", "z3", "vstd.vir", "libvstd.rlib", "version.json"] {
         if !root.join(f).is_file() {
@@ -63,14 +61,9 @@ fn open(root: &Path) -> Result<Verus, String> {
     let about: About = serde_json::from_str(&about).map_err(|e| format!("version.json of Verus: {e}"))?;
     let version = about.verus.version;
     let toolchain = about.verus.toolchain.split_whitespace().next().unwrap_or_default().to_string();
-    let rust = match std::env::var_os("MANTIS_VERUS_RUST") {
-        Some(p) => PathBuf::from(p),
-        None => std::env::var_os("RUSTUP_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".rustup")))
-            .map(|h| h.join("toolchains").join(&toolchain))
-            .ok_or("neither RUSTUP_HOME nor HOME is set")?,
-    };
+    let rust = rust
+        .or_else(|| Some(rustup?.join("toolchains").join(&toolchain)))
+        .ok_or("neither RUSTUP_HOME nor HOME is set")?;
     let rust = rust.canonicalize().map_err(|_| {
         format!(
             "Verus {version} needs the Rust toolchain {toolchain}, which is not here. Get it with `rustup toolchain install \

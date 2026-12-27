@@ -132,7 +132,7 @@ pub fn containment() -> &'static Containment {
                 return Containment::None("bubblewrap (bwrap) is not installed".into());
             };
             let mut c = Command::new(bwrap);
-            c.args(["--unshare-all", "--die-with-parent", "--ro-bind", "/", "/", "--", "true"]);
+            c.args(["--unshare-all", "--die-with-parent", "--ro-bind", "/", "/", "--", "/bin/true"]);
             if works(c) {
                 return Containment::Bubblewrap;
             }
@@ -142,7 +142,8 @@ pub fn containment() -> &'static Containment {
     })
 }
 
-fn bubblewrap() -> Option<PathBuf> {
+/// Where bubblewrap is, if it is installed.
+pub fn bubblewrap() -> Option<PathBuf> {
     ["/usr/bin/bwrap", "/usr/local/bin/bwrap", "/bin/bwrap"].into_iter().map(PathBuf::from).find(|p| p.exists())
 }
 

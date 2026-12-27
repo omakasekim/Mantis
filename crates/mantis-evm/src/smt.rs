@@ -308,24 +308,20 @@ const NOTHING: &str = "the solver ended without an answer, most likely for lack 
 
 /// Finds z3: `MANTIS_Z3` if it is set, else the first on the search path.
 pub fn find() -> Result<PathBuf, Failure> {
-    if let Some(p) = std::env::var_os("MANTIS_Z3") {
-        let p = PathBuf::from(p);
+    if let Some(p) = mantis_core::named_in("MANTIS_Z3")? {
         return if p.is_file() {
             Ok(p)
         } else {
             Err(Failure(format!("MANTIS_Z3 names {}, which is not a file", p.display())))
         };
     }
-    let name = if cfg!(windows) { "z3.exe" } else { "z3" };
-    std::env::var_os("PATH")
-        .and_then(|path| std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file()))
-        .ok_or_else(|| {
-            Failure(
-                "z3 is not installed. Get it with `brew install z3`, `apt install z3`, or from \
-                 https://github.com/Z3Prover/z3/releases, or name it in MANTIS_Z3."
-                    .into(),
-            )
-        })
+    mantis_core::on_path(if cfg!(windows) { "z3.exe" } else { "z3" }).ok_or_else(|| {
+        Failure(
+            "z3 is not installed. Get it with `brew install z3`, `apt install z3`, or from \
+             https://github.com/Z3Prover/z3/releases, or name it in MANTIS_Z3."
+                .into(),
+        )
+    })
 }
 
 impl Solver {

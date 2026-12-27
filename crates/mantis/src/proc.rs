@@ -159,7 +159,7 @@ fn pid(n: u32) -> Option<Pid> {
 /// Every process with its parent and its start, as `ps` tells it on macOS and Linux.
 fn table() -> Vec<(u32, u32, String)> {
     let Ok(o) =
-        Command::new("ps").args(["-axo", "pid=,ppid=,lstart="]).env("LC_ALL", "C").stdin(Stdio::null()).output()
+        Command::new("/bin/ps").args(["-axo", "pid=,ppid=,lstart="]).env("LC_ALL", "C").stdin(Stdio::null()).output()
     else {
         return Vec::new();
     };

@@ -65,6 +65,10 @@ fit an open goal. They help an agent and prove nothing: a candidate that uses on
 | `MANTIS_AENEAS`, `_RUST`, `_LEAN`, `_MATHLIB` | Four folders, see [aeneas.md](aeneas.md) |
 | `NO_COLOR` | No colours |
 
+A variable that names a checker or its folder has to be an absolute path, and of `PATH` only absolute entries count when Mantis
+looks for one. Anything else, such as an empty entry, would lead to the folder you are in, and a project could bring its own
+checker.
+
 ## Exit status
 
 0 proved or done, 1 not proved, 2 it could not be done, 3 a person has to decide, 130 interrupted.
