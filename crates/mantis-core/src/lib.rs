@@ -135,6 +135,12 @@ pub trait Backend: Send + Sync {
     /// All an agent has to know to write a candidate: the format, the rules, the specification.
     fn brief(&self, task: &Task) -> String;
 
+    /// The language of the specification, for somebody who has to write one: a person, or an agent that drafts
+    /// one for a person to approve. Empty if there is no such text.
+    fn spec_guide(&self) -> String {
+        String::new()
+    }
+
     /// Decides.
     fn check(&self, task: &Task, candidate: &Candidate, limits: &Limits) -> Result<Verdict, Failure>;
 
