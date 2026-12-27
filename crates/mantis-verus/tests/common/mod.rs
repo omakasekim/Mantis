@@ -1,0 +1,59 @@
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use mantis_core::{Candidate, Limits, Task};
+use mantis_verus::VerusBackend;
+
+/// One for all tests of a file: it compiles its programs once.
+pub fn verus() -> &'static VerusBackend {
+    static B: OnceLock<VerusBackend> = OnceLock::new();
+    B.get_or_init(VerusBackend::new)
+}
+
+pub struct Work {
+    _dir: tempfile::TempDir,
+    pub limits: Limits,
+}
+
+pub fn work() -> Work {
+    let dir = tempfile::tempdir().unwrap();
+    let limits = Limits { time: Duration::from_secs(120), memory_mb: 4096, work: dir.path().to_path_buf() };
+    Work { _dir: dir, limits }
+}
+
+pub fn files(root: &Path) -> BTreeMap<String, String> {
+    let mut all = BTreeMap::new();
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                let name = p.strip_prefix(root).unwrap().to_str().unwrap().to_string();
+                all.insert(name, std::fs::read_to_string(&p).unwrap());
+            }
+        }
+    }
+    all
+}
+
+pub fn examples() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/verus")
+}
+
+pub fn task(spec: BTreeMap<String, String>) -> Task {
+    Task { name: "test".into(), backend: "verus".into(), spec, notes: String::new() }
+}
+
+pub fn spec(text: &str) -> Task {
+    task([("spec.rs".to_string(), text.to_string())].into())
+}
+
+pub fn solution(text: &str) -> Candidate {
+    Candidate { files: [("solution.rs".to_string(), text.to_string())].into() }
+}

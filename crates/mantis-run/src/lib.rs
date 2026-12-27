@@ -162,6 +162,9 @@ fn seatbelt_profile(job: &Job) -> Result<String, String> {
     let program = q(&job.program)?;
     s += &format!("(allow file-read* (literal {}))\n", q(&job.cwd)?);
     s += &format!("(allow file-read* (literal {program}))\n");
+    if job.env.iter().any(|(k, _)| k.to_string_lossy().starts_with("DYLD_")) {
+        s += "(allow process-exec* file-read* (literal \"/usr/bin/env\"))\n";
+    }
     if job.fork {
         s += "(allow process-fork)\n(allow process-exec*)\n(allow file-read* (subpath \"/bin\") (subpath \"/usr/bin\"))\n";
     } else {
@@ -180,7 +183,19 @@ fn command(job: &Job) -> Result<Command, String> {
     let mut c = match containment() {
         Containment::Seatbelt => {
             let mut c = Command::new(SEATBELT);
-            c.arg("-p").arg(seatbelt_profile(job)?).arg(&job.program);
+            c.arg("-p").arg(seatbelt_profile(job)?);
+            // Programs of the system lose these variables when they start, `sandbox-exec` too. `env` sets them again.
+            let mut lost = job.env.iter().filter(|(k, _)| k.to_string_lossy().starts_with("DYLD_")).peekable();
+            if lost.peek().is_some() {
+                c.arg("/usr/bin/env");
+                for (k, v) in lost {
+                    let mut set = k.clone();
+                    set.push("=");
+                    set.push(v);
+                    c.arg(set);
+                }
+            }
+            c.arg(&job.program);
             c
         }
         Containment::Bubblewrap => {
@@ -369,6 +384,24 @@ mod tests {
         let d = run(&sh("/usr/bin/env", "env").env("ONE", "1")).unwrap();
         let text = String::from_utf8_lossy(&d.stdout).into_owned();
         assert!(text.contains("ONE=1") && !text.contains("HOME=") && !text.contains("CARGO"), "{text}");
+    }
+
+    /// The system takes them from its own programs, so this one must not be one of them.
+    #[test]
+    fn library_paths_arrive() {
+        let me = std::env::current_exe().unwrap();
+        let mut j = Job::new(&me, folder("dyld")).arg("--exact").arg("tests::says_its_library_path").arg("--nocapture");
+        j.read = vec![me.parent().unwrap().to_path_buf()];
+        j.write = vec![j.cwd.clone()];
+        j = j.env("DYLD_FALLBACK_LIBRARY_PATH", "/some/where");
+        let d = run(&j).unwrap();
+        let text = String::from_utf8_lossy(&d.stdout).into_owned();
+        assert!(text.contains("path=Some(\"/some/where\")"), "{text} {}", String::from_utf8_lossy(&d.stderr));
+    }
+
+    #[test]
+    fn says_its_library_path() {
+        println!("path={:?}", std::env::var_os("DYLD_FALLBACK_LIBRARY_PATH"));
     }
 
     #[test]

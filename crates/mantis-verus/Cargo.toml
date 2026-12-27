@@ -1,0 +1,23 @@
+[package]
+name = "mantis-verus"
+description = "Proofs about Rust with Verus, against a trait the candidate has to implement and cannot weaken"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mantis-core = { path = "../mantis-core" }
+mantis-run = { path = "../mantis-run" }
+proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

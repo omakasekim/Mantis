@@ -1,0 +1,1 @@
+Writes a number in groups of seven bits and reads it back: what comes out is what went in.
