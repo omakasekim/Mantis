@@ -175,6 +175,39 @@ pub fn safe_path(p: &str) -> bool {
     !p.is_empty() && p.len() < 200 && p.split('/').all(part)
 }
 
+/// The program with this name in `PATH`.
+///
+/// An entry that is not absolute is passed over. An empty one or a dot leads to the folder one is in, and a project of
+/// somebody else could have a checker of its own there.
+pub fn on_path(name: &str) -> Option<PathBuf> {
+    let dirs = std::env::var_os("PATH")?;
+    std::env::split_paths(&dirs).filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// The program or the folder that a variable names; an empty one counts as not set.
+///
+/// A relative path is refused: in each folder it would be something else, and in a project what that project brings.
+pub fn named_in(variable: &str) -> Result<Option<PathBuf>, Failure> {
+    let set = std::env::var_os(variable).filter(|v| !v.is_empty());
+    set.map(|v| absolute(variable, v.into())).transpose()
+}
+
+/// The folders in a variable that has a list of them, as `PATH` has. A relative one is refused here too.
+pub fn all_named_in(variable: &str) -> Result<Vec<PathBuf>, Failure> {
+    let list = std::env::var_os(variable).unwrap_or_default();
+    std::env::split_paths(&list).filter(|p| !p.as_os_str().is_empty()).map(|p| absolute(variable, p)).collect()
+}
+
+fn absolute(variable: &str, path: PathBuf) -> Result<PathBuf, Failure> {
+    if path.is_absolute() {
+        return Ok(path);
+    }
+    Err(Failure(format!(
+        "{variable} is {}, which is not an absolute path: it would mean something else in every folder",
+        path.display()
+    )))
+}
+
 /// Names every file and its content, so that no two different sets have the same hash.
 pub fn hash_files(files: &BTreeMap<String, String>) -> String {
     let mut h = Sha256::new();
