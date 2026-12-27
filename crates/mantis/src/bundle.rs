@@ -283,7 +283,11 @@ pub fn recheck(from: &Path, backends: &[Arc<dyn Backend>], expect: &Expect, room
         Verdict::Rejected { obligations, feedback } => {
             problems.push(format!(
                 "the checker rejects the candidate. {}{}",
-                if obligations.is_empty() { String::new() } else { crate::prompt::obligations(&obligations) },
+                if obligations.is_empty() {
+                    String::new()
+                } else {
+                    crate::prompt::obligations(&obligations, &feedback)
+                },
                 feedback.trim()
             ));
         }

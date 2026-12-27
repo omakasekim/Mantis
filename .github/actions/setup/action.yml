@@ -3,7 +3,7 @@ description: The compiler that releases are built with, the crates of Cargo.lock
 
 inputs:
   rust:
-    description: Version of Rust. This is the only place that names it.
+    description: Version of Rust. CI also builds with the oldest that README names.
     default: "1.100.1"
   checkers:
     description: '"true" also installs Lean, Verus, z3 and, on Linux, bubblewrap'

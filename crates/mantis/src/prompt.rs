@@ -81,8 +81,9 @@ fn fenced(files: &Files) -> String {
         .collect()
 }
 
-/// What an agent must know of the obligations: which are open and why, not all that are done.
-pub fn obligations(all: &[Obligation]) -> String {
+/// What an agent must know of the obligations: which are open and why, not all that are done. `said`
+/// is what the checker says beside it: what is told there is not told twice.
+pub fn obligations(all: &[Obligation], said: &str) -> String {
     let proved = all.iter().filter(|o| o.outcome == Outcome::Proved).count();
     let mut s = format!("{proved} of {} obligations are proved. Open:\n", all.len());
     for o in all.iter().filter(|o| o.outcome != Outcome::Proved).take(20) {
@@ -95,6 +96,10 @@ pub fn obligations(all: &[Obligation]) -> String {
                 } else {
                     "false in a state that may not be reachable"
                 };
+                if said.contains(&o.name) {
+                    s.push_str(&format!("- {}: {how}. More below.\n", o.name));
+                    continue;
+                }
                 s.push_str(&format!("- {}: {how}. {}\n", o.name, line(&c.explanation, 800)));
                 for (name, value) in c.values.iter().take(40) {
                     s.push_str(&format!("    {} = {}\n", line(name, 100), line(value, 200)));
@@ -114,7 +119,7 @@ fn feedback(last: &Last, room: usize) -> String {
         Some(Verdict::Rejected { obligations: o, feedback }) => {
             s.push_str("The checker has rejected your last candidate.\n");
             if !o.is_empty() {
-                s.push_str(&obligations(o));
+                s.push_str(&obligations(o, clip(feedback.trim(), room).as_ref()));
             }
             s.push_str(&format!("\n{}\n", clip(feedback.trim(), room)));
         }

@@ -162,14 +162,14 @@ this run the agent was a script that sends the wrong token first and the right o
 
 ```
 $ mantis prove
-run 20261227-115445638-4cef for the task 2c965f1b8f6a74c7
+run 20261227-121416572-a546 for the task 2c965f1b8f6a74c7
 1 branch; protection: the project was read-only for the agents (sandbox-exec)
 [script] 1: asked, about 1525 tokens
 [script] 1: 23 of 25 proved; transfer(address,uint256): ensures 4: (to == caller) ==> (balances[to] == old(balances[to])), on r…
-[script] 2: asked, about 2842 tokens
+[script] 2: asked, about 2545 tokens
 [script] 2: proved
 
-Proved: script found it in attempt 2, after 2 attempts and about 5192 tokens.
+Proved: script found it in attempt 2, after 2 attempts and about 4895 tokens.
 The candidate is in /…/token/candidate. `mantis bundle` packs it with its proof.
 ```
 
