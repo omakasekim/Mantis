@@ -468,11 +468,45 @@ fn forged_exports() {
         ("{\"quot\":{\"name\":2}}", "unknown kind"),
         ("{\"ie\":4,\"app\":{\"fn\":4,\"arg\":4}}", "no expression"),
         ("{\"in\":9,\"str\":{\"pre\":0,\"str\":\"x\"}}", "out of order"),
-        ("---", "damaged"),
+        ("---", "missing"),
+        ("---\n---", "wrong number of parts"),
     ] {
         let said = ask(&format!("{names}{lines}\n")).unwrap();
         println!("{said}");
         assert!(said.contains(word), "{word}: {said}");
+    }
+}
+
+/// The second kernel looks for itself: it refuses what the judge would never have written.
+#[test]
+fn the_second_kernel_can_say_no() {
+    if missing() {
+        return;
+    }
+    let Some(second) = &tools().second else {
+        eprintln!("not tested: there is no second kernel");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let task = task("structure Spec.Required where\n  sum : 1 + 2 = 3\n");
+    let good = files(&[("Solution.lean", "import Spec\ntheorem Solution.sum : 1 + 2 = 3 := by decide\n")]);
+    let l = limits(&dir);
+    assert!(matches!(tools().check(&task, &good, None, &l).unwrap(), Verdict::Proved(_)));
+    let spec = tools().spec(&task, &l).unwrap().unwrap();
+    let export = l.work.join("kernel/solution.export");
+    let ask = |e: &Path| tools().ask_second(second, &l.work.join("kernel"), e, &spec, &l);
+    assert!(ask(&export).is_ok());
+    // The claim itself in the place of its proof.
+    let text = std::fs::read_to_string(&export).unwrap();
+    let last = text.lines().rfind(|l| l.contains("\"thm\"")).unwrap();
+    let mut j: serde_json::Value = serde_json::from_str(last).unwrap();
+    j["thm"]["value"] = j["thm"]["type"].clone();
+    let bad = l.work.join("kernel/bad.export");
+    std::fs::write(&bad, text.replace(last, &j.to_string())).unwrap();
+    match ask(&bad) {
+        Err(Stop::No(v)) => println!("{}: {v:?}", second.name()),
+        Err(Stop::Broken(f)) => panic!("{f}"),
+        Ok(_) => panic!("{} accepts a claim without a proof", second.name()),
     }
 }
 

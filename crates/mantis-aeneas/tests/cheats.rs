@@ -48,6 +48,30 @@ fn an_honest_program() {
     assert!(p.trusted.iter().any(|t| t.what.starts_with("Charon")));
     assert!(p.trusted.iter().any(|t| t.what.contains("Mathlib")));
     assert!(p.assumptions.iter().any(|a| a.contains("neither Lean nor Mantis checks the translation")));
+
+    // The proof can be checked again with Lean and the libraries alone.
+    let folder = |v: &str| std::path::PathBuf::from(std::env::var_os(v).unwrap());
+    let (lean, mathlib) = (folder("MANTIS_AENEAS_LEAN"), folder("MANTIS_AENEAS_MATHLIB").join(".lake"));
+    let mut path =
+        vec![folder("MANTIS_AENEAS").join("backends/lean/.lake/build/lib/lean"), mathlib.join("build/lib/lean")];
+    for p in std::fs::read_dir(mathlib.join("packages")).unwrap() {
+        path.push(p.unwrap().path().join(".lake/build/lib/lean"));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in &p.evidence {
+        let to = dir.path().join(name);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    let out = std::process::Command::new("sh")
+        .arg(dir.path().join("recheck.sh"))
+        .env("LEAN", lean.join("bin/lean"))
+        .env("LEAN_SYSROOT", &lean)
+        .env("MANTIS_LEAN_PATH", std::env::join_paths(path).unwrap())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("The proof holds."), "{said}");
 }
 
 #[test]

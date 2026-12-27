@@ -1,0 +1,1 @@
+Rust as it is written: compares two byte strings without stopping at the first difference.

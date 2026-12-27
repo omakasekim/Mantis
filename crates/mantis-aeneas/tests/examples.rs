@@ -36,3 +36,24 @@ fn the_examples_come_out_as_they_say() {
         }
     }
 }
+
+#[test]
+fn goals_about_the_program() {
+    if missing() {
+        return;
+    }
+    let dir = examples().join("mod-add");
+    let task = task(files(&dir.join("spec")));
+    let mut c = Candidate { files: files(&dir.join("good")) };
+    let text = c.files["Solution.lean"].clone();
+    let at = text.find("  split\n").unwrap();
+    c.files.insert("Solution.lean".into(), format!("{}  sorry\n", &text[..at]));
+    let w = work();
+    let s = aeneas().goal_state(&task, &c, None, &w.limits).unwrap();
+    assert!(s.to_string().contains("room"), "{s}");
+    let t = aeneas().check_tactic(&task, &c, &mantis_lean::At::Hole(0), "split", &w.limits).unwrap().unwrap();
+    assert_eq!((t.closed, t.goals.len()), (false, 2), "{t:?}");
+    c.files.insert("program.rs".into(), "pub fn add(a: u64, b: u64, m: u64) -> u64 { unsafe { a } }".into());
+    let s = aeneas().goal_state(&task, &c, None, &w.limits).unwrap();
+    assert!(s.places.is_empty() && s.note.contains("unsafe"), "{s}");
+}
