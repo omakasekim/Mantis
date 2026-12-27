@@ -87,6 +87,7 @@ impl<'s, 'a> Part<'s, 'a> {
         let mut cx = spec.cx(pre, Look::state(pre));
         cx.names = names;
         for (_, n, e) in &block.lets {
+            cx.no_balance(e, "let")?;
             let v = cx.one_value(e, "let")?;
             cx.names.push((n.clone(), v));
         }

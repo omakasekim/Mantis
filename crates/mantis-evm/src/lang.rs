@@ -147,6 +147,10 @@ pub fn lex(text: &str, at: Pos) -> R<Vec<(Pos, Tok)>> {
                 if digits.len() > 700 {
                     return fail(pos, "this number is too long");
                 }
+                if !hex && digits.len() > 1 && digits.starts_with('0') {
+                    return Err(Diag::new(pos, "a number does not begin with 0")
+                        .help("in some languages it would count in eights; leave the 0 out, or write `0x...`"));
+                }
                 match BigUint::parse_bytes(digits.as_bytes(), if hex { 16 } else { 10 }) {
                     Some(v) => out.push((pos, Tok::Num(v))),
                     None => return fail(pos, "this is not a number"),
@@ -985,8 +989,14 @@ impl Parser {
     }
 
     fn binary(&mut self, min: u32) -> R<Expr> {
+        Ok(self.group(min)?.0)
+    }
+
+    /// Operators that bind at least so tightly. Also how tightly the last of them does that stands there without
+    /// parentheses.
+    fn group(&mut self, min: u32) -> R<(Expr, Option<u32>)> {
         let mut left = self.unary()?;
-        let mut count = 0;
+        let (mut count, mut last) = (0, None);
         while let Some((op, tight, right)) = self.operator() {
             if tight < min {
                 break;
@@ -1001,16 +1011,28 @@ impl Parser {
             if self.depth > MAX_NESTING {
                 return fail(pos, "this expression is nested too deeply");
             }
-            let r = self.binary(if right { tight } else { tight + 1 })?;
+            let (r, inner) = self.group(if right { tight } else { tight + 1 })?;
             self.depth -= 1;
+            for side in [last, inner].into_iter().flatten() {
+                if tight <= 2 && side <= 2 {
+                    // For some `a ==> b ==> c` says that `b` holds if `a` does, and that is not what it means here.
+                    return Err(Diag::new(pos, "`==>` and `<==>` cannot be chained")
+                        .help("write `a && b ==> c`, or `(a ==> b) && (b ==> c)`, or parentheses"));
+                }
+                if (6..=9).contains(&tight) && (10..=11).contains(&side) {
+                    let what = "whether the sum or product comes first here is not the same in all languages";
+                    return Err(Diag::new(pos, what).help("write parentheses: `1 << (n - 1)` or `(1 << n) - 1`"));
+                }
+            }
             if tight == 5
                 && let Some((_, 5, _)) = self.operator()
             {
                 return Err(Diag::new(self.pos(), "comparisons cannot be chained").help("write `a < b && b < c`"));
             }
             left = Expr { pos, kind: Kind::Bin(op, Box::new(left), Box::new(r)) };
+            last = Some(tight);
         }
-        Ok(left)
+        Ok((left, last))
     }
 
     fn unary(&mut self) -> R<Expr> {
@@ -1021,7 +1043,19 @@ impl Parser {
                 if self.depth > MAX_NESTING {
                     return fail(pos, "this expression is nested too deeply");
                 }
-                let x = self.binary(12)?;
+                let mut x = self.unary()?;
+                if self.is("**") {
+                    // `-a ** b` is `-(a ** b)` in books and in most languages, and `(-a) ** b` in Solidity.
+                    let at = self.pos();
+                    self.next();
+                    let y = self.binary(13)?;
+                    if s != "-" || !matches!(&y.kind, Kind::Num(n) if n.bit(0)) {
+                        return Err(Diag::new(pos, format!("this can be read as `{s}(a ** b)` and as `({s}a) ** b`"))
+                            .help("write one of them, with its parentheses"));
+                    }
+                    // Both are the same if the exponent is odd.
+                    x = Expr { pos: at, kind: Kind::Bin(Op::Pow, Box::new(x), Box::new(y)) };
+                }
                 self.depth -= 1;
                 return Ok(Expr { pos, kind: f(Box::new(x)) });
             }
@@ -1277,8 +1311,10 @@ mod tests {
         assert_eq!(strip("a & b == c"), strip("(a & b) == c"));
         assert_eq!(strip("!a && b"), strip("(!a) && b"));
         assert_eq!(strip("a - b - c"), strip("(a - b) - c"));
-        assert_eq!(strip("a ==> b ==> c"), strip("a ==> (b ==> c)"));
-        assert_eq!(strip("-a ** b"), strip("-(a ** b)"));
+        assert_eq!(strip("a && b ==> c || d"), strip("(a && b) ==> (c || d)"));
+        assert_eq!(strip("a | b & c >> 2 ** 3"), strip("a | (b & (c >> (2 ** 3)))"));
+        assert_eq!(strip("-a ** 3 * b"), strip("(-(a ** 3)) * b"));
+        assert_eq!(strip("- -a[0].b"), strip("-(-(a[0].b))"));
     }
 
     /// What a proof says it has shown is read by somebody.
@@ -1314,6 +1350,15 @@ mod tests {
             ("contract C", "says nothing about any call"),
             ("contract C\nstorage uint256 caller at 0", "already has a meaning"),
             ("contract C\nfunction f() ensures $", "has no meaning here"),
+            ("contract C\nentry e\n  ensures -calldata.size ** 2 > 0", "`-(a ** b)` and as `(-a) ** b`"),
+            ("contract C\nentry e\n  ensures ~1 ** 3 > 0", "`~(a ** b)` and as `(~a) ** b`"),
+            ("contract C\nentry e\n  ensures true ==> false ==> false", "cannot be chained"),
+            ("contract C\nentry e\n  ensures true <==> false <==> false", "cannot be chained"),
+            ("contract C\nentry e\n  ensures true ==> false <==> false", "cannot be chained"),
+            ("contract C\nentry e\n  ensures callvalue < 1 << 8 - 1", "(1 << n) - 1"),
+            ("contract C\nentry e\n  ensures callvalue & 2**8 - 1 == 0", "(1 << n) - 1"),
+            ("contract C\nentry e\n  ensures callvalue * 2 >> 3 == 0", "(1 << n) - 1"),
+            ("contract C\nentry e\n  ensures callvalue < 010", "does not begin with 0"),
         ] {
             let e = error(text);
             assert!(e.contains(want), "{e}");

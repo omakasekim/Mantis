@@ -522,6 +522,21 @@ fn what_could_be_misread_is_refused() {
         ("entry e\n  ensures topic(\"E(uint)\") == bytes32(0)", "written `uint256`"),
         ("fork osaka\nfork shanghai\nentry e", "declared twice"),
         ("storage mapping(int8 => uint256) s at 2\nentry e\n  modifies s", "cannot name all of"),
+        // Numbers in the range that are none of the type would be left out.
+        ("entry e\n  modifies everything\n  ensures forall uint8 i in 0..300: m[i] == 0", "may go beyond uint8"),
+        ("function f(uint256 a)\n  ensures forall uint8 i in 0..a: i < 5", "may go beyond uint8"),
+        ("function f(uint256 a)\n  ensures forall i in a..a + 3: i > 5", "may go beyond uint256"),
+        ("function f(uint256 a)\n  ensures exists i in a - 1..a: i > 5", "may go beyond uint256"),
+        ("function f(int256 a)\n  ensures forall int8 i in a..5: i < 5", "may go beyond int8"),
+        ("function f(uint256 a)\n  ensures forall int256 i in 0..a: i > 5", "may go beyond int256"),
+        // For half of the readers this is a large number, and for the others it is below zero.
+        ("function f(int256 a)\n  reverts when -a ** 2 < 0", "`-(a ** b)` and as `(-a) ** b`"),
+        // Is the ether that came with the call in it?
+        ("function f()\n  ensures selfbalance == old(selfbalance)", "with the value of the call or without"),
+        (
+            "function f()\n  let held = balance(self)\n  ensures selfbalance == held",
+            "with the value of the call or without",
+        ),
     ] {
         misread(&format!("{head}{spec}"), why);
     }
@@ -529,6 +544,8 @@ fn what_could_be_misread_is_refused() {
         "function f(uint256 a)\n  let before = m[a]\n  modifies m[a]\n  ensures old(m[a]) == before",
         "function f(uint8 a, int8 b)\n  reverts when uint256(a) > 5 || int256(b) < -5 || uint256(wrap(b)) > 9",
         "define total(uint256[] all) = sum(all) + all.length\nfunction f(uint256[] xs)\n  ensures total(xs) >= sum(xs)",
+        "function f(uint8 a, uint256 b)\n  ensures (forall uint8 i in 0..256: i < 256) && (forall int8 i in -128..a / 2 + 1: i < 128) && (forall int8 i in 0..(a & 127) + a % 2: i >= 0) && (forall int8 i in -128..-100: i < 0) && (forall i in 0..b + 1: i <= b)",
+        "function f(uint256 a)\n  reverts when callvalue != 0 || (-a) ** 2 < a || -a ** 3 > 0\n  ensures selfbalance >= callvalue",
     ] {
         spec_check(&format!("{head}{spec}")).unwrap_or_else(|e| panic!("{spec}: {e}"));
     }
@@ -548,6 +565,49 @@ fn what_could_be_misread_is_refused() {
     };
     proved(push, &asm("1"));
     refused(push, &asm("0"), "only what");
+}
+
+/// A definition gets values. Where it asks for the old one of what it got, that is the same again, and `grew(total)` is
+/// true of any code.
+#[test]
+fn old_values_in_definitions() {
+    let head = "storage uint256 total at 0\nstorage uint256 who at 1\nstorage mapping(uint256 => uint256) m at 2\n\
+                storage uint256[] list at 3\n\
+                define was(uint256 k) = old(m[k])\ndefine again(uint256 k) = was(k) + 1\n\
+                define kept(mapping(uint256 => uint256) b, uint256 k) = b[k] == old(b[k])\n";
+    let f = "function f(uint256 a) returns (uint256 r)\n  modifies everything\n  ensures ";
+    for (spec, why) in [
+        (
+            "define grew(uint256 v) = v >= old(v)\nfunction f()\n  ensures grew(total)",
+            "`v` is a value that is handed over",
+        ),
+        ("define grew(uint256 v, uint256 by) = v >= old(v + by)\nentry e", "is a value that is handed over"),
+        ("define f(uint256 v) = v >= entry(v)\nentry e", "`entry(...)` of it is the same"),
+        ("function f() returns (uint256 r)\n  ensures r >= old(r)", "`r` is a result"),
+        ("event E(uint256 v)\nfunction f() returns (uint256 r)\n  emits E(old(r))", "`r` is a result"),
+    ] {
+        misread(&format!("{head}{spec}"), why);
+    }
+    for (says, why) in [
+        // Of whom, the one before or the one after?
+        ("r == was(who)", "`was` uses `k` in `old(...)`"),
+        ("r == again(who)", "`again` uses `k` in `old(...)`"),
+        ("kept(m, who)", "`kept` uses `k` in `old(...)`"),
+        ("r == was(list[a])", "`was` uses `k` in `old(...)`"),
+    ] {
+        misread(&format!("{head}{f}{says}"), why);
+    }
+    for says in [
+        "r == was(a)",
+        "r == wrap(again(old(who)))",
+        "kept(m, a)",
+        "kept(m, old(list[a]))",
+        "r == 0 ==> was(r) == old(m[0])",
+        "old(was(who)) == r",
+    ] {
+        let spec = format!("{head}{f}{says}");
+        spec_check(&spec).unwrap_or_else(|e| panic!("{spec}: {e}"));
+    }
 }
 
 /// A mapping is its elements, and not what else lies in their slots or at slots of keys that are none.

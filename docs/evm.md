@@ -68,10 +68,14 @@ definition could contradict itself.
 **Numbers.** In the specification they are whole numbers. Every sum and product is computed in as many bits as it
 needs, so nothing is lost; to put a number into a word, `wrap` has to be written, or the number has to fit by its type.
 
-**Names.** A statement that is true of any code and looks like a promise is worse than none. With a result called like a
-variable of the contract, `ensures total == old(total)` would be one, and so would `old(balances)[to]` if it meant the
-element afterwards. So a name has one meaning, `old` is of one value, `uint256(x)` of a number that could be negative is
-an error, and so is a signature in `selector("...")` that is not written as it is hashed.
+**Two ways to read it.** A statement that is true of any code and looks like a promise is worse than none. With a result
+called like a variable of the contract, `ensures total == old(total)` would be one, and so would `old(balances)[to]` if
+it meant the element afterwards, or `grew(total)` with `define grew(uint256 v) = v >= old(v)`, as a definition gets one
+value. What two people could take for two things is an error, with a line on what to write instead. So a name has one
+meaning, and `old` is of one value that lies in storage. The same goes for `uint256(x)` of a number that could be
+negative, `-a ** 2`, `1 << 8 - 1`, `a ==> b ==> c`, the balance before a call, which has the value of the call in it or
+not, a range that goes beyond the type of its variable, and a signature in `selector("...")` that is not written as
+it is hashed.
 
 **Products.** z3 is slow at multiplying unknown words. It is asked first with products and quotients as unknowns, of
 which some true facts are known, and exactly after that. The facts are checked for all five-bit words in the tests.

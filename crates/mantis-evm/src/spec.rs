@@ -11,7 +11,7 @@ use num_bigint::BigUint;
 
 use crate::eval::Def;
 use crate::lang::*;
-use crate::term::{Arena, Bin, Fun, Node, Sort, T, keccak, low64, pow2};
+use crate::term::{Arena, Bin, Fun, Node, Sort, T, keccak, low64, mask, pow2};
 
 /// Calldata is taken to be no longer than this; the gas for more has never existed.
 pub const MAX_CALLDATA: u64 = 1 << 32;
@@ -20,6 +20,7 @@ pub const MAX_CALLDATA: u64 = 1 << 32;
 pub const LIST_BITS: u32 = 64;
 const MAX_WIDTH: u32 = 4096;
 const PARAM_LEVEL: u32 = 1000;
+const MAX_DEFINITIONS: u32 = 200;
 
 /// The surroundings of a call: variables that nothing in it changes.
 #[derive(Clone, Debug)]
@@ -181,6 +182,8 @@ pub struct Spec<'a> {
     pub defs: Vec<Def>,
     recs: BTreeMap<String, Rec>,
     pub duties: Vec<Duty>,
+    /// The parameters of definitions that are looked at in `old(...)` and in `entry(...)`.
+    back: BTreeMap<(String, usize), [bool; 2]>,
 }
 
 /// Everything an expression may refer to.
@@ -293,7 +296,9 @@ pub fn selector(sig: &str) -> u32 {
 impl<'a> Spec<'a> {
     pub fn new(a: &'a Arena, file: &'a File) -> R<Self> {
         let env = Env::new(a);
-        let mut s = Spec { a, file, env, slots: BTreeMap::new(), defs: vec![], recs: BTreeMap::new(), duties: vec![] };
+        old_is_of_state(file)?;
+        let (slots, defs, recs, duties, back) = (BTreeMap::new(), vec![], BTreeMap::new(), vec![], looked_back(file));
+        let mut s = Spec { a, file, env, slots, defs, recs, duties, back };
         for slot in &file.slots {
             let v = s.plain_cx().num(&slot.at)?;
             let Some(v) = a.as_const(v.t).filter(|x| !v.signed && x.bits() <= 256) else {
@@ -606,33 +611,123 @@ impl<'a> Spec<'a> {
     }
 }
 
-/// Every name that is used anywhere in the expression.
-fn called(e: &Expr) -> Vec<&str> {
+/// Every name that is used anywhere in the expression. If only `now` counts, then not those in `old` and `entry`.
+fn called(e: &Expr, now: bool) -> Vec<&str> {
     let mut out = vec![];
     let mut todo = vec![e];
     while let Some(e) = todo.pop() {
-        if let Kind::Name(n) | Kind::Call(n, _) = &e.kind {
-            out.push(n.as_str());
+        match &e.kind {
+            Kind::Name(n) | Kind::Call(n, _) => out.push(n.as_str()),
+            Kind::Old(_) | Kind::Entry(_) if now => continue,
+            _ => {}
         }
         todo.extend(e.parts());
     }
     out
 }
 
-/// Whether the expression, or a definition it uses, has one of these names in it.
-pub fn mentions(file: &File, e: &Expr, names: &[&str]) -> bool {
-    let (mut seen, mut todo) = (BTreeSet::new(), called(e));
+/// Whether the expression, or a definition it uses, has a name in it that is one of these.
+fn names_one(file: &File, e: &Expr, now: bool, wanted: impl Fn(&str) -> bool) -> bool {
+    let (mut seen, mut todo) = (BTreeSet::new(), called(e, now));
     while let Some(n) = todo.pop() {
-        if names.contains(&n) {
+        if wanted(n) {
             return true;
         }
         if let Some(d) = file.defines.iter().find(|d| d.name == n)
             && seen.insert(n)
         {
-            todo.extend(called(&d.body));
+            todo.extend(called(&d.body, now));
         }
     }
     false
+}
+
+pub fn mentions(file: &File, e: &Expr, names: &[&str]) -> bool {
+    names_one(file, e, false, |n| names.contains(&n))
+}
+
+/// Whether it looks at something that a run changes. If only `now` counts, then not in `old` and `entry`.
+fn looks_at_state(file: &File, e: &Expr, now: bool) -> bool {
+    let changing = ["storage", "transient", "memory", "stack", "returndata"];
+    names_one(file, e, now, |n| changing.contains(&n) || file.slots.iter().any(|s| s.name == n))
+}
+
+/// Whether it can be something else at another moment. For a mapping or a list that is which one it is, and not what
+/// is in it.
+fn moves(file: &File, e: &Expr, plain: bool) -> bool {
+    match &e.kind {
+        Kind::Name(n) if !plain && file.defines.iter().all(|d| d.name != *n) => false,
+        Kind::Index(x, i) if !plain => moves(file, x, false) || looks_at_state(file, i, true),
+        _ => looks_at_state(file, e, true),
+    }
+}
+
+/// Which parameters of definitions stand in `old(...)` or in `entry(...)` there, or in a definition that is used there.
+fn looked_back(file: &File) -> BTreeMap<(String, usize), [bool; 2]> {
+    let mut out: BTreeMap<(&str, usize), [bool; 2]> = BTreeMap::new();
+    for _ in 0..MAX_DEFINITIONS {
+        let before = out.clone();
+        for d in &file.defines {
+            let mut todo = vec![(&d.body, [false; 2])];
+            while let Some((e, back)) = todo.pop() {
+                match &e.kind {
+                    Kind::Name(n) => {
+                        if let Some(i) = d.params.iter().position(|p| p.name == *n) {
+                            let is = out.entry((&d.name, i)).or_default();
+                            *is = [is[0] || back[0], is[1] || back[1]];
+                        }
+                    }
+                    Kind::Old(x) => todo.push((x, [true, back[1]])),
+                    Kind::Entry(x) => todo.push((x, [back[0], true])),
+                    Kind::Call(f, args) => {
+                        for (i, x) in args.iter().enumerate() {
+                            let there = out.get(&(f.as_str(), i)).copied().unwrap_or_default();
+                            todo.push((x, [back[0] || there[0], back[1] || there[1]]));
+                        }
+                    }
+                    _ => todo.extend(e.parts().into_iter().map(|x| (x, back))),
+                }
+            }
+        }
+        if out == before {
+            break;
+        }
+    }
+    out.into_iter().map(|((f, i), back)| ((f.to_string(), i), back)).collect()
+}
+
+/// `old(x)` of a result, or of a number that was handed to a definition, is that very result or number. A line that
+/// says `total >= old(total)` with it is true of any code, and looks like a promise.
+fn old_is_of_state(file: &File) -> R<()> {
+    let check = |all: Vec<&Expr>, names: &[Param], what: &str, help: &str| {
+        let mut todo = all;
+        while let Some(e) = todo.pop() {
+            if let Kind::Old(x) | Kind::Entry(x) = &e.kind {
+                let used = called(x, false);
+                let mut of = names.iter().filter(|p| used.contains(&p.name.as_str()));
+                let looks = looks_at_state(file, x, false) || of.clone().any(|p| p.ty.bits().is_none());
+                if let Some(p) = of.next().filter(|_| !looks) {
+                    let word = if matches!(e.kind, Kind::Old(_)) { "old" } else { "entry" };
+                    let d = Diag::new(x.pos, format!("`{}` is {what}, and `{word}(...)` of it is the same", p.name));
+                    return Err(d.help(help));
+                }
+            }
+            todo.extend(e.parts());
+        }
+        Ok(())
+    };
+    for d in &file.defines {
+        let help = "hand over the value from before as well, or name the variable of the contract in the definition";
+        check(vec![&d.body], &d.params, "a value that is handed over", help)?;
+    }
+    for b in &file.blocks {
+        if let Call::Function { returns, .. } = &b.call {
+            let logged = b.emits.iter().flat_map(|e| e.args.iter().chain(&e.when));
+            let help = "there is no result before the call; name a variable of the contract";
+            check(b.ensures.iter().chain(logged).collect(), returns, "a result", help)?;
+        }
+    }
+    Ok(())
 }
 
 // Numbers.
@@ -644,6 +739,44 @@ fn tidy(a: &Arena, n: N) -> N {
         return n;
     }
     N { t: a.resize(n.t, b.max(1)), signed: false }
+}
+
+/// How far this number may be below zero, and how far above.
+fn reach(a: &Arena, n: N) -> (BigUint, BigUint) {
+    let zero = BigUint::default();
+    if !n.signed {
+        return (zero, most(a, n.t, &mut 300));
+    }
+    let half = pow2(a.width(n.t) - 1);
+    match a.as_const(n.t) {
+        Some(v) if v < half => (zero, v),
+        Some(v) => (half * 2u8 - v, zero),
+        None => (half.clone(), half - 1u8),
+    }
+}
+
+/// Looks at so many terms, and takes the others to be as large as their bits allow.
+fn most(a: &Arena, t: T, terms: &mut u32) -> BigUint {
+    let any = mask(a.bits(t));
+    if *terms == 0 {
+        return any;
+    }
+    *terms -= 1;
+    let mut of = |t: T| most(a, t, terms);
+    let above_zero = |t: T| a.as_const(t).filter(|v| v.bits() > 0);
+    let less = match &*a.node(t) {
+        Node::Const(v, _) => Some(v.clone()),
+        // If this is too much for the width, the bits say so.
+        Node::Lin(parts, more, _) => Some(parts.iter().map(|(t, k)| of(*t) * k).sum::<BigUint>() + more),
+        Node::Ite(_, x, y) => Some(of(*x).max(of(*y))),
+        Node::Concat(v) => v.split_last().filter(|(_, v)| v.iter().all(|x| a.bits(*x) == 0)).map(|(x, _)| of(*x)),
+        Node::Extract(_, 0, x) => Some(of(*x)),
+        Node::Bin(Bin::And, x, y) => Some(of(*x).min(of(*y))),
+        Node::Bin(Bin::UDiv, x, y) => above_zero(*y).map(|y| of(*x) / y),
+        Node::Bin(Bin::URem, _, y) => above_zero(*y).map(|y| y - 1u8),
+        _ => None,
+    };
+    less.map_or(any.clone(), |x| x.min(any))
 }
 
 /// The number with at least one more bit than it needs, as two's complement.
@@ -830,6 +963,39 @@ impl<'s, 'a> Cx<'s, 'a> {
         }
     }
 
+    /// The ether that came with the call is there from its beginning on. Whoever reads of a balance before the call
+    /// would not count it.
+    pub fn no_balance(&self, e: &Expr, word: &str) -> R<()> {
+        if mentions(self.spec.file, e, &["selfbalance", "balance"]) {
+            let d =
+                Diag::new(e.pos, format!("a balance in `{word}` could be meant with the value of the call or without"));
+            return Err(d.help(
+                "it is the same all through the call, so name it outside; before it was `selfbalance - callvalue`",
+            ));
+        }
+        Ok(())
+    }
+
+    /// A definition gets what its arguments are now. Where it asks what one of them was before, it would get the same
+    /// again, and not what somebody expects who reads it as an abbreviation.
+    fn handed_over(&self, d: &Define, i: usize, e: &Expr) -> R<()> {
+        let back = self.spec.back.get(&(d.name.clone(), i)).copied().unwrap_or_default();
+        let at = |l: &Look| l.state != self.now.state || l.stack != self.now.stack || l.memory != self.now.memory;
+        let word = match back {
+            [true, _] if self.now.state != self.pre => "old",
+            [_, true] if self.entry.as_ref().is_some_and(at) => "entry",
+            _ => return Ok(()),
+        };
+        let p = &d.params[i];
+        if !moves(self.spec.file, e, p.ty.bits().is_some()) {
+            return Ok(());
+        }
+        let what = format!("`{}` uses `{}` in `{word}(...)`, but gets the value that this has now", d.name, p.name);
+        Err(Diag::new(e.pos, what).help(format!(
+            "hand over what does not change, such as `{word}(...)`, or name the variable of the contract in the definition"
+        )))
+    }
+
     /// Something in storage: a variable, an element, or a whole mapping.
     pub fn place(&self, e: &Expr) -> R<Place> {
         match self.raw(e)? {
@@ -841,7 +1007,7 @@ impl<'s, 'a> Cx<'s, 'a> {
     fn raw(&self, e: &Expr) -> R<V> {
         let mut cx = self.clone();
         cx.depth += 1;
-        if cx.depth > 200 {
+        if cx.depth > MAX_DEFINITIONS {
             return fail(e.pos, "definitions are nested too deeply here");
         }
         if self.a().exhausted() {
@@ -882,6 +1048,7 @@ impl<'s, 'a> Cx<'s, 'a> {
             }
             Kind::Old(x) => {
                 self.state_allowed(pos, "the state")?;
+                self.no_balance(x, "old(...)")?;
                 self.before().one_value(x, "old")
             }
             Kind::Entry(x) => {
@@ -918,8 +1085,18 @@ impl<'s, 'a> Cx<'s, 'a> {
                     let V::Num(i) = c.typed(x, ty) else {
                         return fail(pos, format!("there is no range of type {ty}"));
                     };
-                    let (lo, hi) = (self.num(lo)?, self.num(hi)?);
-                    guard = a.and(&[a.not(less(a, i, lo)), less(a, i, hi)]);
+                    let (from, to) = (self.num(lo)?, self.num(hi)?);
+                    // Numbers of the range that are none of the type would be left out without a word.
+                    let (below, above) = (reach(a, from).0, reach(a, to).1);
+                    let (low, end) = if i.signed { (pow2(w - 1), pow2(w - 1)) } else { (0u8.into(), pow2(w)) };
+                    if below > low || above > end {
+                        let which = if below > low { lo } else { hi };
+                        return Err(Diag::new(which.pos, format!("this may go beyond {ty}, and `{name}` is one"))
+                            .help(format!(
+                                "write a condition and no range: `{ty} {name}: ... <= {name} && {name} < ...`"
+                            )));
+                    }
+                    guard = a.and(&[a.not(less(a, i, from)), less(a, i, to)]);
                 }
                 let b = c.truth(body)?;
                 Ok(V::Bool(if *all {
@@ -1305,7 +1482,8 @@ impl<'s, 'a> Cx<'s, 'a> {
         if let Some(d) = self.spec.file.defines.iter().find(|d| d.name == f) {
             need(d.params.len())?;
             let mut names = vec![];
-            for (p, e) in d.params.iter().zip(args) {
+            for (i, (p, e)) in d.params.iter().zip(args).enumerate() {
+                self.handed_over(d, i, e)?;
                 let v = self.raw(e)?;
                 let v = if p.ty.bits().is_some() {
                     self.typed(self.pack(v, &p.ty, e.pos)?, &p.ty)

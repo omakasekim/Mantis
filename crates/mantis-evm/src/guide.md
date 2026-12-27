@@ -39,7 +39,7 @@ otherwise reverts
 | `storage T name at 3` | a variable in slot 3; `at 3 offset 20` for one that begins at byte 20, counted from the low end |
 | `transient T name at 0` | the same in transient storage |
 | `event Name(T indexed a, T b)` | an event, for `emits` |
-| `define name(T x) = ...` | an abbreviation |
+| `define name(T x) = ...` | an abbreviation; `x` is one value, and there is no `old(x)` in it |
 | `define f(uint256 n) returns uint256 decreases n = ...` | a function that calls itself, with a number that gets smaller |
 | `invariant ...` | taken to hold before every call, shown to hold after it |
 
@@ -69,13 +69,14 @@ Below it, in any order and number:
 
 `P` in `requires`, `reverts when`, `may revert when` and places in `modifies` speak of the state before the call. In
 `ensures`, `emits` and `invariant` a variable has its value afterwards, and `old(...)` gives the one before. It is about
-one value: `old(balances[to])`, not `old(balances)[to]`. Failing means REVERT as well as any way the machine stops a
-program, except for lack of gas.
+one value in storage: `old(balances[to])`, not `old(balances)[to]`. Failing means REVERT as well as any way the machine
+stops a program, except for lack of gas.
 
 ## Balance and invariants
 
-`selfbalance` is what the contract has during the call. The value sent is in it from the start, and as no code that sends
-ether can be proved, it is the same at the end. An `invariant` is about the time between calls: before a call it means the
+`selfbalance` is what the contract has during the call. The value sent is in it from the start, and as no code that
+sends ether can be proved, it is the same at the end. So there is no `old(selfbalance)`; what the contract had before
+the call is `selfbalance - callvalue`. An `invariant` is about the time between calls: before a call it means the
 balance without the value of this call, and after it the whole balance. So a contract that holds ether for others says
 
 ```
@@ -91,8 +92,10 @@ others: these are different in the next call.
 
 - `+ - * ** / %` on whole numbers of any size; dividing by zero gives zero. `& | ^ << >>` on numbers that are not
   negative, and `~` on words of 256 bits. `wrap(x)` is x modulo 2**256, `wrap(x, 128)` modulo 2**128, `signed(x)` reads
-  a word as a signed number.
+  a word as a signed number. Before a power a sign needs parentheses: `(-a) ** 2` or `-(a ** 2)`.
 - `== != < <= > >=`, `&& || !`, `==>` and `<==>`, `if c then a else b`, `min(a, b)`, `max(a, b)`.
+- What people group in different ways needs parentheses: a sum or product beside `<< >> & | ^`, as in `(1 << n) - 1`,
+  and one arrow after another. Say `a && b ==> c`, or `(a ==> b) && (b ==> c)`.
 - `caller`, `callvalue`, `origin`, `self`, `timestamp`, `blocknumber`, `chainid`, `basefee`, `coinbase`, `gasprice`,
   `gaslimit`, `prevrandao`, `blobbasefee`, `balance(a)`, `selfbalance`.
 - `m[k]`, `list[i]`, `list.length`, `data.byte(i)`; `storage[i]` and `transient[i]` for a slot by number, and
@@ -102,7 +105,8 @@ others: these are different in the next call.
   if nothing else bounds the length, add an invariant such as `list.length <= 2**32`.
 - `returndata.size`, `returndata.word(i)`, `returndata.byte(i)`.
 - `sum(m)` over all keys of a mapping, `sum(xs)` over a list, `sum(i in 0..n: xs[i])`. Sums never wrap around.
-- `forall address a: P`, `exists address a: P`, `forall i in 0..n: P`.
+- `forall address a: P`, `exists address a: P`, `forall i in 0..n: P`. Without a type it is a uint256. All of the range
+  must be numbers of the type; if that is not sure, write a condition: `forall uint8 i: i < n ==> P`.
 - `hash(a, b)` is keccak256 of 32-byte words, `selector("f(uint256)")`, `topic("E(address)")`.
 - `uint256(x)` and `bytes32(x)` convert what surely fits, and `address(x)` takes the low 160 bits.
 
