@@ -15,6 +15,10 @@ the specification is not checked at all.
 the approved task allows. Any other makes the candidate `forbidden`, stops the run and calls a person. `sorry` is a proof with
 a hole and never counts.
 
+**Fit the claim to the code.** An agent may draft a specification, but the draft counts for nothing until a person has approved
+it. If the code is there already and a run shows that it does something else than the draft says, the person hears of it, and
+the agent does not.
+
 **Get "proved" out of silence.** A timeout, a crash, a lack of memory or an answer that Mantis does not understand is never a
 proof. If the checker itself fails, Mantis says that it cannot answer, which is another result than "not proved".
 
