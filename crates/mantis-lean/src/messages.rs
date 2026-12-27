@@ -9,6 +9,8 @@ pub struct Message {
     pub column: u64,
     pub severity: String,
     pub text: String,
+    /// The line of the file that it is about. A model cannot count lines.
+    pub source: String,
 }
 
 impl Message {
@@ -30,7 +32,9 @@ struct Raw {
     pos: Place,
 }
 
-pub fn parse(path: &str, stdout: &[u8]) -> Vec<Message> {
+pub fn parse(path: &str, file: &str, stdout: &[u8]) -> Vec<Message> {
+    let lines: Vec<&str> = file.lines().collect();
+    let line = |n: u64| usize::try_from(n).ok().and_then(|n| lines.get(n.checked_sub(1)?)).map(|l| l.trim());
     let raw = String::from_utf8_lossy(stdout);
     raw.lines()
         .filter_map(|l| serde_json::from_str::<Raw>(l).ok())
@@ -40,6 +44,7 @@ pub fn parse(path: &str, stdout: &[u8]) -> Vec<Message> {
             column: r.pos.column,
             severity: r.severity,
             text: r.data,
+            source: line(r.pos.line).map(|l| cut(l, 160)).unwrap_or_default(),
         })
         .collect()
 }
@@ -83,7 +88,10 @@ pub fn errors(all: &[Message], why: &str, limit: usize) -> String {
         out += &format!("Lean did not finish: {why}\n");
     }
     for (i, m) in errors.iter().enumerate() {
-        let one = format!("{}:{}:{}: {}\n", m.path, m.line, m.column, cut(&short(&m.text), 1500));
+        let mut one = format!("{}:{}:{}: {}\n", m.path, m.line, m.column, cut(&short(&m.text), 1500));
+        if !m.source.is_empty() {
+            one += &format!("  in the line: {}\n", m.source);
+        }
         if i > 0 && (i >= 4 || out.len() + one.len() > limit) {
             out += &format!("{} more errors after these.\n", errors.len() - i);
             break;
@@ -112,9 +120,20 @@ mod tests {
     #[test]
     fn long_hints_and_long_texts_are_cut() {
         let hint = (0..90).map(|i| format!("  • `X{i}`\n")).collect::<String>();
-        let m = Message { path: "S.lean".into(), line: 1, column: 2, severity: "error".into(), text: hint };
+        let m = Message {
+            path: "S.lean".into(),
+            line: 1,
+            column: 2,
+            severity: "error".into(),
+            text: hint,
+            source: String::new(),
+        };
         let e = errors(&vec![m; 9], "", 5000);
         assert!(e.contains("and 86 more") && e.contains("5 more errors") && !e.contains("X7"), "{e}");
+        let said = br#"{"severity":"error","data":"no goals","pos":{"line":2,"column":0}}
+{"severity":"error","data":"end","pos":{"line":9,"column":0}}"#;
+        let e = errors(&parse("S.lean", "a\n  simp; rfl\n", said), "", 5000);
+        assert_eq!(e, "S.lean:2:0: no goals\n  in the line: simp; rfl\nS.lean:9:0: end\n");
         assert_eq!(cut("äöü", 3), "äöü");
         assert_eq!(cut("äöüß", 3), "äöü ... (cut)");
     }

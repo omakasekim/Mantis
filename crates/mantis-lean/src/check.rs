@@ -338,7 +338,8 @@ impl Tools {
             job.args.push(path.into());
             job.write = vec![to.to_path_buf()];
             let done = self.start(&job)?;
-            let mut found = messages::parse(path, &done.stdout);
+            let file = std::fs::read_to_string(source.join(path)).unwrap_or_default();
+            let mut found = messages::parse(path, &file, &done.stdout);
             let bad = !done.ok() || !olean.is_file() || found.iter().any(|m| m.is_error());
             all.append(&mut found);
             if bad {
