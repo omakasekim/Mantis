@@ -4,7 +4,7 @@ use std::path::Path;
 
 use mantis_core::{Failure, Limits};
 use mantis_lean::Program;
-use mantis_run::{Done, Job};
+use mantis_run::{Done, Folder, Job};
 
 use crate::tools::{Aeneas, HOW_TO_GET};
 use crate::{Files, PROGRAM, Stop, rejected, words};
@@ -111,10 +111,7 @@ pub fn translate(aeneas: &Aeneas, rust: &str, limits: &Limits) -> Result<Program
 /// Translates something that is known to work, so that parts that do not fit together show here and are not taken for
 /// a mistake of a candidate.
 pub fn try_it(aeneas: &Aeneas) -> Result<(), Failure> {
-    let dir = tempfile::Builder::new()
-        .prefix("mantis-aeneas-")
-        .tempdir()
-        .map_err(|e| Failure(format!("no folder for temporary files: {e}")))?;
+    let dir = Folder::new("mantis-aeneas-").map_err(|e| Failure(format!("no folder for temporary files: {e}")))?;
     let limits = Limits { time: std::time::Duration::from_secs(120), memory_mb: 4096, work: dir.path().to_path_buf() };
     let wrong = |why: &str| Failure(format!("Aeneas does not translate a small program here: {why}. {HOW_TO_GET}"));
     match translate(aeneas, "pub fn one() -> u8 { 1 }\n", &limits) {

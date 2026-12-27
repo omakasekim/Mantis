@@ -13,4 +13,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["fs", "process"] }
+tempfile = "3"

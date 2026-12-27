@@ -5,6 +5,7 @@
 //! `sandbox-exec`, on Linux bubblewrap. Where neither works, [`containment`] says why, and the caller has to
 //! say so in its result.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -12,6 +13,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
+
+mod folder;
+pub use folder::Folder;
 
 #[derive(Clone, Debug)]
 pub struct Job {
@@ -223,6 +227,39 @@ fn command(job: &Job) -> Result<Command, String> {
     Ok(c)
 }
 
+/// Ends a job when Mantis is gone. It is this process that keeps the limits, so after `kill -9` or a crash nobody would,
+/// and Lean can go on for ever.
+///
+/// The guard is `xargs`: it waits for the end of its input, which comes when this process ends, however it ends, and
+/// then starts `kill` for its own process group. The job runs in that group.
+struct Guard(Child);
+
+impl Guard {
+    fn start() -> Option<Guard> {
+        // Bubblewrap does it by itself, with `--die-with-parent`.
+        if *containment() == Containment::Bubblewrap {
+            return None;
+        }
+        let mut c = Command::new("/usr/bin/xargs");
+        c.args(["/bin/kill", "-KILL", "--"]).env_clear().current_dir("/");
+        c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        let mut guard = Guard(c.spawn().ok()?);
+        let group = guard.0.id();
+        writeln!(guard.0.stdin.as_mut()?, "-{group}").ok()?;
+        Some(guard)
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        // The whole group: if the function that started the job is left by a panic, nothing else ends it.
+        kill_group(self.0.id(), &mut self.0);
+        let _ = self.0.wait();
+    }
+}
+
 /// Runs a job to its end or to its first limit. All of its process group is gone afterwards. An error means it
 /// did not start.
 pub fn run(job: &Job) -> Result<Done, String> {
@@ -237,10 +274,16 @@ pub fn run(job: &Job) -> Result<Done, String> {
     };
     let mut c = command(&job)?;
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // It lives until the end of this function, and with it the number of the group belongs to nobody else.
+    let guard = Guard::start();
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    {
+        let leader = guard.as_ref().and_then(|g| i32::try_from(g.0.id()).ok()).unwrap_or(0);
+        std::os::unix::process::CommandExt::process_group(&mut c, leader);
+    }
     let start = Instant::now();
     let mut child = c.spawn().map_err(|e| format!("{} did not start: {e}", job.program.display()))?;
+    let group = guard.as_ref().map_or(child.id(), |g| g.0.id());
 
     let input = job.stdin.clone();
     let mut to = child.stdin.take();
@@ -269,20 +312,20 @@ pub fn run(job: &Job) -> Result<Done, String> {
         } else if full.load(Ordering::Relaxed) {
             limit = Some(Ended::Output);
         } else if now >= next_look {
-            if group_memory_mb(child.id()) > job.memory_mb {
+            if memory_mb(group, child.id()) > job.memory_mb {
                 limit = Some(Ended::Memory);
             }
             next_look = Instant::now() + Duration::from_millis(400);
         }
         if limit.is_some() {
-            kill_group(&mut child);
+            kill_group(group, &mut child);
             break child.wait().ok();
         }
         std::thread::sleep(nap);
         nap = (nap * 2).min(Duration::from_millis(25));
     };
     // What it may have left running still holds the pipes.
-    kill_group(&mut child);
+    kill_group(group, &mut child);
     let millis = start.elapsed().as_millis() as u64;
     let _ = writer.join();
     let take = |t: Option<std::thread::JoinHandle<Vec<u8>>>| t.and_then(|t| t.join().ok()).unwrap_or_default();
@@ -325,29 +368,42 @@ fn reader(mut r: impl Read + Send + 'static, limit: usize, full: Arc<AtomicBool>
     })
 }
 
-fn kill_group(child: &mut Child) {
+fn kill_group(group: u32, child: &mut Child) {
     #[cfg(unix)]
-    if let Some(pid) = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw) {
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    if let Some(group) = i32::try_from(group).ok().and_then(rustix::process::Pid::from_raw) {
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
     }
-    #[cfg(not(unix))]
     let _ = child.kill();
 }
 
-/// The memory of all processes of a group. Zero where the system does not say.
-fn group_memory_mb(group: u32) -> u64 {
-    let Ok(out) = Command::new("/bin/ps").args(["-ax", "-o", "pgid=,rss="]).stdin(Stdio::null()).output() else {
-        return 0;
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    let kb: u64 = text
+/// The memory of a job. Zero where the system does not say.
+fn memory_mb(group: u32, job: u32) -> u64 {
+    let mut ps = Command::new("/bin/ps");
+    ps.args(["-ax", "-o", "pid=,ppid=,pgid=,rss="]).stdin(Stdio::null());
+    ps.output().map_or(0, |out| memory_kb(&String::from_utf8_lossy(&out.stdout), group, job) / 1024)
+}
+
+/// Adds up the group and everything that was started below the job. Bubblewrap gives its program a session of its own and
+/// with it another group, and that is the one that needs the memory.
+fn memory_kb(table: &str, group: u32, job: u32) -> u64 {
+    let (group, job) = (u64::from(group), u64::from(job));
+    let rows: Vec<[u64; 4]> = table
         .lines()
         .filter_map(|l| {
-            let mut w = l.split_whitespace().map(|w| w.parse::<u64>().ok());
-            (w.next()?? == u64::from(group)).then(|| w.next().flatten())?
+            let mut n = l.split_whitespace().map(|w| w.parse().ok());
+            Some([n.next()??, n.next()??, n.next()??, n.next()??])
         })
-        .sum();
-    kb / 1024
+        .collect();
+    let mut ours: BTreeSet<u64> = rows.iter().filter(|r| r[0] == job || r[2] == group).map(|r| r[0]).collect();
+    loop {
+        let below: Vec<u64> =
+            rows.iter().filter(|r| ours.contains(&r[1]) && !ours.contains(&r[0])).map(|r| r[0]).collect();
+        if below.is_empty() {
+            break;
+        }
+        ours.extend(below);
+    }
+    rows.iter().filter(|r| ours.contains(&r[0])).map(|r| r[3]).sum()
 }
 
 #[cfg(all(test, unix))]
@@ -355,7 +411,9 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("mantis-run-{name}-{}", std::process::id()));
+        // One for all tests. Nobody drops it, so the next run of the tests removes it.
+        static ALL: OnceLock<Folder> = OnceLock::new();
+        let d = ALL.get_or_init(|| Folder::new("mantis-run-").unwrap()).path().join(name);
         std::fs::create_dir_all(&d).unwrap();
         d.canonicalize().unwrap()
     }
@@ -417,21 +475,75 @@ mod tests {
         assert_eq!((d.ended, d.stdout.len()), (Ended::Output, 10_000));
     }
 
+    /// Takes 256 MB and keeps them.
     #[test]
     fn memory_ends() {
-        let mut j = sh("a=xxxxxxxxxxxxxxxx; while :; do a=$a$a; done", "mem");
+        let script = "a=xxxxxxxxxxxxxxxx; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do a=$a$a; done; \
+                      sleep 30; echo ${#a}";
+        let mut j = sh(script, "mem");
         j.memory_mb = 200;
-        assert!(matches!(run(&j).unwrap().ended, Ended::Memory | Ended::Exit(_) | Ended::Signal(_)));
+        assert_eq!(run(&j).unwrap().ended, Ended::Memory);
+    }
+
+    #[test]
+    fn memory_is_that_of_the_whole_job() {
+        // The guard 20 leads the group, 21 is the job. 23 is below it in a group of its own, as under bubblewrap, and 24
+        // below that. 25 has lost its parent and stays in the group. The others have nothing to do with it.
+        let table = "    1     0     1  9000\n   20    10    20     1\n   24    23    23  1000\n   21    10    20    10\n\
+                     \x20  22    10    22  7000\n   23    21    23   100\n   25     1    20 10000\n   10     1    10  5000\nnoise\n";
+        assert_eq!(memory_kb(table, 20, 21), 11111);
+        // Without a guard the job leads its group itself.
+        assert_eq!(memory_kb("7 1 7 5\n8 7 8 50\n9 1 9 500\n", 7, 7), 55);
+        assert_eq!(memory_kb("", 7, 7), 0);
+        // A table that was read while it changed can go in a circle.
+        assert_eq!(memory_kb("7 8 7 5\n8 7 8 50\n", 7, 7), 55);
+    }
+
+    /// Whether a process with exactly this command line is there, before the time is up.
+    fn there(command: &str, wanted: bool) -> bool {
+        for _ in 0..100 {
+            let ps = Command::new("/bin/ps").args(["-ax", "-o", "command="]).output().unwrap();
+            if String::from_utf8_lossy(&ps.stdout).lines().any(|l| l.trim() == command) == wanted {
+                return wanted;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        !wanted
     }
 
     #[test]
     fn what_is_left_behind_is_killed() {
-        let j = sh("sleep 47.25 >/dev/null 2>&1 & echo started", "left");
+        // The number tells it from that of other tests on this computer.
+        let sleep = format!("sleep 47.{}", std::process::id());
+        let j = sh(&format!("{sleep} >/dev/null 2>&1 & echo started"), "left");
         assert!(run(&j).unwrap().ok());
-        std::thread::sleep(Duration::from_millis(100));
-        let ps = Command::new("/bin/ps").args(["-ax", "-o", "command="]).output().unwrap();
-        let text = String::from_utf8_lossy(&ps.stdout).into_owned();
-        assert_eq!(text.lines().find(|l| l.starts_with("sleep 47.25")), None);
+        assert!(!there(&sleep, false));
+    }
+
+    const SLEEP: &str = "MANTIS_RUN_TEST_SLEEP";
+
+    /// The other process of the next test. On its own it does nothing.
+    #[test]
+    fn runs_a_job_until_it_is_killed() {
+        let Ok(sleep) = std::env::var(SLEEP) else { return };
+        let _ = run(&sh(&format!("{sleep}; echo done"), "guarded"));
+    }
+
+    #[test]
+    fn a_job_ends_when_we_are_killed() {
+        let sleep = format!("sleep 57.{}", std::process::id());
+        let mut other = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::runs_a_job_until_it_is_killed"])
+            .env(SLEEP, &sleep)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let began = there(&sleep, true);
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert!(began, "it did not start");
+        assert!(!there(&sleep, false), "it is still there");
     }
 
     #[test]

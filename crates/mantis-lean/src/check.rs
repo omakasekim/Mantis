@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use mantis_core::{Candidate, Failure, Limits, Obligation, Outcome, Proof, Task, Trusted, Verdict, sha256};
-use mantis_run::{Containment, Done, Ended, Job, containment};
+use mantis_run::{Containment, Done, Ended, Folder, Job, containment};
 use serde::Deserialize;
 
 use crate::messages::{self, Message};
@@ -67,7 +67,7 @@ pub struct Tools {
     setup: Setup,
     pub lean: Toolchain,
     pub second: Option<Second>,
-    folder: tempfile::TempDir,
+    folder: Folder,
     /// The compiled judge and its hashes.
     gate: Vec<(PathBuf, String)>,
     shim: &'static str,
@@ -173,10 +173,7 @@ impl Tools {
         if let Some(p) = std::env::var_os("MANTIS_LEAN_PATH") {
             setup.libraries.extend(std::env::split_paths(&p).filter(|p| !p.as_os_str().is_empty()));
         }
-        let folder = tempfile::Builder::new()
-            .prefix("mantis-lean-")
-            .tempdir()
-            .map_err(|e| Failure(format!("no folder for temporary files: {e}")))?;
+        let folder = Folder::new("mantis-lean-").map_err(|e| Failure(format!("no folder for temporary files: {e}")))?;
         let mut tools = Tools {
             setup,
             lean,
