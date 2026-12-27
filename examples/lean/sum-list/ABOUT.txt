@@ -1,0 +1,1 @@
+Adds up a list in constant stack, proved equal to the plain recursive sum.

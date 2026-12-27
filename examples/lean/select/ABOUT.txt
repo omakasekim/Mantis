@@ -1,0 +1,1 @@
+Picks one of two words without a branch, with a mask.

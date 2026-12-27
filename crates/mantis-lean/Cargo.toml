@@ -1,0 +1,20 @@
+[package]
+name = "mantis-lean"
+description = "Proofs in Lean 4, judged by the kernel of Lean against a specification the candidate cannot touch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mantis-core = { path = "../mantis-core" }
+mantis-run = { path = "../mantis-run" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
