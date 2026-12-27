@@ -11,6 +11,9 @@ agent, you do not have to read.
 - **Nobody has to believe you.** A proof is packed with everything that is needed to check it again. Each result names its
   axioms, what it trusts with version and hash, and what the claim leaves out.
 
+New code is written together with its proof. Code that is there already can be proved as it is: [an ERC-20
+token](#code-that-you-already-have), as the Solidity compiler has made it, takes half a minute, and no agent has to write a proof.
+
 It works with every agent that takes a prompt and prints an answer, and as an MCP server with the agent you already use. For
 macOS and Linux. No account, no telemetry; nothing goes over the network but what your own agent sends.
 
@@ -38,7 +41,7 @@ Models can now do much of that work, and what they get wrong does no harm: the c
 
 | Backend | The specification | What is proved | Who decides |
 | --- | --- | --- | --- |
-| `evm` | Functions of a contract with pre- and postconditions, events, reverts, invariants, sums over mappings | EVM bytecode: written as assembly with loop invariants, or bytecode that is already deployed | z3; a counterexample is run in revm before you see it |
+| `evm` | Functions of a contract with pre- and postconditions, events, reverts, invariants, sums over mappings | EVM bytecode: from the Solidity compiler, already deployed, or written as assembly | z3; a counterexample is run in revm before you see it |
 | `verus` | A Rust trait with `requires` and `ensures` | Rust code that implements it: no overflow, no panic, every loop ends | Verus and z3 |
 | `aeneas` | Lean theorems about Rust functions | Plain Rust without annotations, translated to Lean, with the proofs beside it | Lean's kernel, and con-ron as a second one |
 | `lean` | Types and theorems in Lean 4 | Lean definitions with their proofs | Lean's kernel in a fresh process, and nanoda as a second one if it is there |
@@ -219,18 +222,32 @@ tactics by itself: [docs/AGENTS.md](docs/AGENTS.md).
 ## Code that you already have
 
 It does not have to be written anew. Name the file, and it becomes a part of the specification: it stays as it is, and only the
-proof is asked for.
+proof is asked for. Here is an ERC-20 token, as the Solidity compiler has made it:
 
 ```sh
-mantis init search --code search.rs                 # Rust, through Aeneas
-mantis init token --code Token.bin-runtime          # EVM bytecode, from solc --bin-runtime or from the chain
-cd token
-mantis spec draft --from Token.sol "Points that only the issuer hands out. Passing them on never changes their sum."
+solc --optimize --bin-runtime -o . Coin.sol
+mantis init coin --code Coin.bin-runtime
+cd coin
+mantis spec draft --from ../Coin.sol "An ERC-20 token. The owner can mint, and everybody can burn what is theirs."
 ```
 
-Bytecode without loops often needs nothing beside it: approve the specification, and `mantis check` proves it without any
-agent. Loops need invariants, and Rust needs a proof in Lean; `mantis prove` asks an agent for them. If the code is wrong, no
-agent can prove it. For bytecode you then get an input on which it was seen to fail.
+The agent drafts the specification, some 80 lines for a whole token. You read it, change what is not what you want, and approve it.
+Then the bytecode is checked:
+
+```
+$ mantis spec accept
+$ mantis spec approve
+$ mantis check
+…
+```
+
+No agent wrote a proof here, because code without loops mostly needs nothing beside it. Loops need invariants, and Rust
+(`mantis init search --code search.rs`) needs a proof in Lean: `mantis prove` asks an agent for them. If the code is wrong, no agent
+can prove it. For bytecode you then usually get an input on which it was seen to fail.
+
+`mantis init coin --example evm/erc20` has this token with its specification, and three versions that are refused. In one of them
+the owner has a function that nobody is told of, to take what others hold. The specification ends with `otherwise reverts`, so the
+check finds a call that gets there.
 
 ## Give it to somebody else
 
