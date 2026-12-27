@@ -16,6 +16,8 @@ pub struct Example {
     pub about: &'static str,
     /// By folder: `spec`, `good`, `wrong-...`.
     pub folders: BTreeMap<&'static str, Files>,
+    /// What is beside the folders, such as the source of a bytecode.
+    pub files: Files,
 }
 
 /// Good to begin with, one for each backend: short, soon checked, and it shows what a proof is worth.
@@ -41,11 +43,17 @@ fn of(files: &[(&'static str, &'static str)]) -> Vec<Example> {
     for (path, text) in files {
         let mut parts = path.splitn(4, '/');
         let (Some(backend), Some(name), Some(folder)) = (parts.next(), parts.next(), parts.next()) else { continue };
-        let e = all.entry((backend, name)).or_insert(Example { backend, name, about: "", folders: BTreeMap::new() });
+        let e = all.entry((backend, name)).or_insert(Example {
+            backend,
+            name,
+            about: "",
+            folders: BTreeMap::new(),
+            files: Files::new(),
+        });
         match parts.next() {
             Some(rest) => drop(e.folders.entry(folder).or_default().insert(rest.to_string(), text.to_string())),
             None if folder == "ABOUT.txt" => e.about = text.trim(),
-            None => {}
+            None => drop(e.files.insert(folder.to_string(), text.to_string())),
         }
     }
     all.into_values().filter(|e| e.folders.contains_key("spec")).collect()
@@ -134,6 +142,7 @@ pub fn make(folder: &Path, name: &str, backend: &str, start: &Start) -> Result<(
         files.insert(format!("spec/{at}"), text.clone());
     }
     if let Start::Example(e) = start {
+        files.extend(e.files.clone());
         for (from, to) in [("spec", "spec"), ("good", "candidate")] {
             for (p, t) in e.folders.get(from).into_iter().flatten() {
                 files.insert(format!("{to}/{p}"), t.clone());
@@ -183,6 +192,7 @@ mod tests {
     fn examples_are_sorted_into_folders() {
         let all = of(&[
             ("evm/a/ABOUT.txt", "First.\n"),
+            ("evm/a/A.sol", "source"),
             ("evm/a/spec/s.spec", "s"),
             ("evm/a/good/src/x.asm", "x"),
             ("evm/a/wrong-1/x.asm", "y"),
@@ -195,6 +205,7 @@ mod tests {
         make(d.path(), "a", "evm", &Start::Example(&all[0])).unwrap();
         assert_eq!(std::fs::read_to_string(d.path().join("candidate/src/x.asm")).unwrap(), "x");
         assert!(d.path().join("wrong-1/x.asm").exists());
+        assert_eq!(std::fs::read_to_string(d.path().join("A.sol")).unwrap(), "source");
     }
 
     #[test]

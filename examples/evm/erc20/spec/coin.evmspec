@@ -1,0 +1,84 @@
+// An ERC-20 token that its owner can mint and everybody can burn. What a call may change is named in `modifies`;
+// everything else stays as it was. Whatever is not described here fails, so there is no hidden function.
+contract Coin
+
+storage address owner at 0
+storage uint256 totalSupply at 1
+storage mapping(address => uint256) balanceOf at 2
+storage mapping(address => mapping(address => uint256)) allowance at 3
+
+event Transfer(address indexed from, address indexed to, uint256 value)
+event Approval(address indexed holder, address indexed spender, uint256 value)
+
+// Nothing appears or gets lost except by mint and burn.
+invariant sum(balanceOf) == totalSupply
+
+function transfer(address to, uint256 value) returns (bool ok)
+  reverts when callvalue != 0
+  reverts when to == address(0)
+  reverts when value > balanceOf[caller]
+  modifies balanceOf[caller], balanceOf[to]
+  ensures ok
+  ensures to != caller ==> balanceOf[caller] == old(balanceOf[caller]) - value
+  ensures to != caller ==> balanceOf[to] == old(balanceOf[to]) + value
+  ensures to == caller ==> balanceOf[to] == old(balanceOf[to])
+  emits Transfer(caller, to, value)
+
+function approve(address spender, uint256 value) returns (bool ok)
+  reverts when callvalue != 0
+  modifies allowance[caller][spender]
+  ensures ok
+  ensures allowance[caller][spender] == value
+  emits Approval(caller, spender, value)
+
+// An allowance of 2**256 - 1 never gets less.
+function transferFrom(address from, address to, uint256 value) returns (bool ok)
+  let allowed = allowance[from][caller]
+  reverts when callvalue != 0
+  reverts when to == address(0)
+  reverts when value > allowed
+  reverts when value > balanceOf[from]
+  modifies balanceOf[from], balanceOf[to], allowance[from][caller]
+  ensures ok
+  ensures to != from ==> balanceOf[from] == old(balanceOf[from]) - value
+  ensures to != from ==> balanceOf[to] == old(balanceOf[to]) + value
+  ensures to == from ==> balanceOf[to] == old(balanceOf[to])
+  ensures allowed == 2**256 - 1 ==> allowance[from][caller] == allowed
+  ensures allowed != 2**256 - 1 ==> allowance[from][caller] == allowed - value
+  emits Transfer(from, to, value)
+
+function mint(address to, uint256 value)
+  reverts when callvalue != 0
+  reverts when caller != owner
+  reverts when to == address(0)
+  reverts when totalSupply + value >= 2**256
+  modifies totalSupply, balanceOf[to]
+  ensures totalSupply == old(totalSupply) + value
+  ensures balanceOf[to] == old(balanceOf[to]) + value
+  emits Transfer(address(0), to, value)
+
+function burn(uint256 value)
+  reverts when callvalue != 0
+  reverts when value > balanceOf[caller]
+  modifies totalSupply, balanceOf[caller]
+  ensures totalSupply == old(totalSupply) - value
+  ensures balanceOf[caller] == old(balanceOf[caller]) - value
+  emits Transfer(caller, address(0), value)
+
+function owner() returns (address)
+  reverts when callvalue != 0
+  ensures result == owner
+
+function totalSupply() returns (uint256)
+  reverts when callvalue != 0
+  ensures result == totalSupply
+
+function balanceOf(address holder) returns (uint256)
+  reverts when callvalue != 0
+  ensures result == balanceOf[holder]
+
+function allowance(address holder, address spender) returns (uint256)
+  reverts when callvalue != 0
+  ensures result == allowance[holder][spender]
+
+otherwise reverts

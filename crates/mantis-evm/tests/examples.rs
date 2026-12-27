@@ -75,6 +75,11 @@ fn transfer() {
 }
 
 #[test]
+fn erc20() {
+    example("erc20");
+}
+
+#[test]
 fn sum() {
     example("sum");
 }

@@ -43,8 +43,8 @@ trait; the most important ones:
   then not be able to put other code in its place. An empty candidate is tried first, so a rejection of it has to say what is
   missing.
 
-Add examples to `examples/NAME/`: a folder with `ABOUT.txt`, `spec`, `good`, and at least one `wrong-*`. They are built into
-the program for `mantis init`, and `crates/mantis/tests/examples.rs` runs all of them with the real checker.
+Add examples to `examples/NAME/`: a folder with `ABOUT.txt`, `spec`, `good`, and at least one `wrong-*`. Other files in it, such
+as the source of a bytecode, are for the reader. All are built into the program for `mantis init`, and `crates/mantis/tests/examples.rs` runs all of them with the real checker.
 
 ## Tests
 

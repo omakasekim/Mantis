@@ -53,8 +53,11 @@ fn all_of(backend: &str) {
         run(&["check"], 2);
         run(&["spec", "approve", "--hash", hash.trim()], 0);
         if e.folders.contains_key("good") {
-            let said = run(&["check"], 0);
-            assert!(said.contains("Proved"), "{said}");
+            // To make a bundle checks the candidate too. The slow ones are not checked three times.
+            if backend != "evm" || e.name == "transfer" {
+                let said = run(&["check"], 0);
+                assert!(said.contains("Proved"), "{said}");
+            }
             run(&["bundle", "--candidate", "candidate", "-o", "b.mantis"], 0);
             // Nothing in a bundle tells whose computer it was made on.
             let grep =
