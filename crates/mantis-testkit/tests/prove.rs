@@ -254,6 +254,14 @@ fn drafts_are_for_a_person() {
     }
     p.config(&agent(&["draft"], ""));
 
+    // What the checker notices about a draft is worth one more answer, and not two.
+    for (then, says) in [("changes", "param x 0 9"), ("talks", "draft 1 stays"), ("insists", "param x 9 0")] {
+        p.config(&agent(&["draft-empty", then], ""));
+        let o = p.run(&["spec", "draft", "the same number"]).is(3).says("asking once more").says(says);
+        assert_eq!(o.out.contains("Warning: there is no input"), then != "changes", "{}", o.out);
+    }
+    p.config(&agent(&["draft"], ""));
+
     // Code that is there already is shown to the agent, and still there when the draft is taken over.
     let code = "f = (x + y) % 256\n";
     std::fs::write(p.path("p/spec/code.toy"), code).unwrap();

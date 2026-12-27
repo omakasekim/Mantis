@@ -94,6 +94,19 @@ the number of the attempt) and answers with one object:
 Only `files` is needed. `tokens` is what the answer has cost; it counts if it is more than Mantis estimates from the length.
 The schemas: `mantis schema request`, `mantis schema answer`. Unknown fields are refused.
 
+## Drafts of a specification
+
+`mantis spec draft "what the code shall do"` asks the first `[[agent]]` in the same form. The prompt has the wish, the guide to
+the language (`mantis spec guide`), and the sources that `--from` names; the answer has the files of the specification.
+
+- A draft that cannot be used goes back with the reason, up to five answers in all.
+- If the checker notices something about a draft that can be used, such as a result that is left open or a line that says
+  nothing, the agent is asked once more. What is noticed after that, the person hears.
+- If the code is given, it is run against the draft. Where the two disagree, there is a warning for the person. The agent does
+  not hear of it: it would fit the draft to the code, and a mistake in the code would become what is specified.
+
+A draft counts for nothing until a person has accepted and approved it.
+
 ## Who is at fault
 
 When a counterexample is found, Mantis says what the evidence supports before anything is repaired:
@@ -112,8 +125,6 @@ If the code is given, some things are different:
   prompt says what is open.
 - Code that was run and breaks the specification has no proof. So the run stops with the values and calls a person, instead of
   asking for proofs that cannot exist.
-- `mantis spec draft` runs the code on some inputs. Where it and the draft disagree, there is a warning for the person. The
-  agent does not hear of it: it would fit the draft to the code, and a mistake in the code would become what is specified.
 
 ## When a run stops
 

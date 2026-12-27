@@ -112,6 +112,15 @@ fn main() {
             assert!(so_far.contains("=== file: spec.toy\nparam x 0 255\nparam y 0 255\nensures"), "{prompt}");
             println!("=== file: spec.toy\nparam x 0 100\nparam y 0 255\nensures result == (x + y) % 256\n=== end")
         }
+        // No input meets its first draft, which can be used all the same. Then it depends.
+        "draft-empty" => {
+            let heard = prompt.contains("This was noticed:\n- there is no input at all");
+            match args.get(1).map(String::as_str).filter(|_| heard) {
+                Some("changes") => println!("=== file: spec.toy\nparam x 0 9\nensures result == x\n=== end"),
+                Some("talks") => println!("It is meant like this."),
+                _ => println!("=== file: spec.toy\nparam x 9 0\nensures result == x\n=== end"),
+            }
+        }
         "draft" if prompt.contains("refused") => {
             println!("=== file: spec.toy\nparam x 0 255\nparam y 0 255\nensures result == (x + y) % 256\n=== end")
         }

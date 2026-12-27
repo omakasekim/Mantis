@@ -261,8 +261,16 @@ pub fn wrap(format: Format, kind: &'static str, task: &Task, branch: usize, atte
     }
 }
 
+/// What a drafting agent hears of its last draft.
+pub struct Drafted {
+    pub files: Files,
+    /// The draft can be used, and the checker has noticed something about it.
+    pub usable: bool,
+    pub said: String,
+}
+
 /// For an agent that drafts a specification from a description in plain words.
-pub fn draft(backend: &dyn Backend, name: &str, wish: &str, from: &Sources, last: Option<(&Files, &str)>) -> String {
+pub fn draft(backend: &dyn Backend, name: &str, wish: &str, from: &Sources, last: Option<&Drafted>) -> String {
     let mut s = format!(
         "You draft a formal specification. Everything you need is in this text. Do not run commands and do not write files: only \
          what you print is read. A person will read it, change it and approve it, and from then on code is \
@@ -299,8 +307,18 @@ pub fn draft(backend: &dyn Backend, name: &str, wish: &str, from: &Sources, last
         s.push_str("\n# Existing sources\n\nTheir behaviour may be wrong: specify what is wanted.\n\n");
         s.push_str(&fenced(&from.others));
     }
-    if let Some((files, why)) = last {
-        s.push_str(&format!("\n# Your last draft\n\n{}\nIt was refused:\n{}\n", fenced(files), clip(why, 16_000)));
+    if let Some(d) = last {
+        let (so, then) = if d.usable {
+            (
+                "It can be used. This was noticed",
+                "Change it where it does not say what the wish wants, and leave what is meant like this. Send the complete \
+                 draft again.\n",
+            )
+        } else {
+            ("It was refused", "")
+        };
+        let said = clip(&d.said, 16_000);
+        s.push_str(&format!("\n# Your last draft\n\n{}\n{so}:\n{said}\n{then}", fenced(&d.files)));
     }
     s.push_str(
         "\n# How to answer\n\nWrite the complete text of every file of the specification in this form. The lines that begin \
