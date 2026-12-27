@@ -141,6 +141,12 @@ pub trait Backend: Send + Sync {
         String::new()
     }
 
+    /// The file of a specification for code that is there already and stays as it is, such as deployed bytecode. A
+    /// candidate then brings only the proof. `None`: the code always comes from the candidate.
+    fn given_code(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Decides.
     fn check(&self, task: &Task, candidate: &Candidate, limits: &Limits) -> Result<Verdict, Failure>;
 
