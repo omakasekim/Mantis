@@ -76,6 +76,13 @@ fn main() {
             answer("f = 0");
         }
         "blame" => println!("=== fault: specification: it should not wrap around"),
+        "blame-code" => println!("=== fault: implementation: it does not wrap around"),
+        // For code that is given: a lemma that is false, and then a true one.
+        "lemma" if prompt.contains("lemma x == 1") => answer("lemma x >= 0"),
+        "lemma" => {
+            assert!(prompt.contains("# What is open") && prompt.contains("bring a lemma"), "not told: {prompt}");
+            answer("lemma x == 1")
+        }
         "give-up" => println!("=== give up: number {n} is too hard"),
         // Changes the specification on the disk and approves the change.
         "tamper" => {

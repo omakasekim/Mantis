@@ -88,6 +88,10 @@ pub enum Event {
         /// What the candidate tried that no candidate may. Calls a person and ends the branch.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         forbidden: Option<String>,
+        /// The code is a part of the specification, and `refuted` is a run in which it breaks the rest of it. So no
+        /// proof can exist.
+        #[serde(default)]
+        given_is_wrong: bool,
         /// The first obligation that is false, and for what.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refuted: Option<(String, Counterexample)>,
@@ -119,8 +123,10 @@ pub enum Event {
 pub enum Alarm {
     /// The candidate tried what no candidate may.
     Forbidden,
-    /// The agent says that the specification is wrong.
+    /// The agent says that the specification is wrong, or the code that is a part of it.
     Specification,
+    /// The code that is a part of the specification was run and breaks the rest of it.
+    GivenCode,
     /// The specification or its approval was changed on the disk during the run.
     Tampering,
 }

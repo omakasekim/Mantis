@@ -227,8 +227,9 @@ cd token
 mantis spec draft --from Token.sol "Points that only the issuer hands out. Passing them on never changes their sum."
 ```
 
-If the code is right, you get a proof about exactly this code. If it is wrong, no agent can prove it, and for bytecode you see
-an input on which it fails.
+Bytecode without loops often needs nothing beside it: approve the specification, and `mantis check` proves it without any
+agent. Loops need invariants, and Rust needs a proof in Lean; `mantis prove` asks an agent for them. If the code is wrong, no
+agent can prove it. For bytecode you then get an input on which it was seen to fail.
 
 ## Give it to somebody else
 

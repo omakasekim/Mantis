@@ -118,7 +118,17 @@ fn a_project_for_code_that_is_there() {
     std::fs::write(p.join("spec/spec.toy"), SPEC).unwrap();
     let hash = run(&["-C", "p", "spec", "hash"]).is(0).out;
     run(&["-C", "p", "spec", "approve", "--hash", hash.trim()]).is(0);
-    // The proof alone is asked for, and another code does not get in, by either door.
+    // This code needs nothing beside it, and the bundle says what it is about.
+    let o = run(&["-C", "p", "check"]).is(0).says("code.toy, the code that is given, does what the specification says");
+    assert!(o.err.contains("with nothing beside it"), "{}", o.err);
+    run(&["-C", "p", "fuzz"]).is(0);
+    run(&["-C", "p", "check", "nowhere"]).is(2).says("there is no folder nowhere");
+    run(&["-C", "p", "bundle", "--candidate", "candidate", "-o", "b"]).is(0);
+    let b = p.join("b");
+    let b = if b.exists() { b } else { d.path().join("b") };
+    assert!(std::fs::read_to_string(b.join("README.md")).unwrap().contains("the code in `spec/code.toy` does what"));
+    run(&["recheck", "--task-hash", hash.trim(), b.to_str().unwrap()]).is(0).says("code.toy, the code that is given");
+    // Otherwise the proof alone is asked for, and another code does not get in, by either door.
     std::fs::create_dir(p.join("candidate")).unwrap();
     std::fs::write(p.join("candidate/f.toy"), "lemma x + y >= 0\n").unwrap();
     run(&["-C", "p", "check"]).is(0).says("Proved");

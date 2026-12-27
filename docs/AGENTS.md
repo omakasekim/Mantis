@@ -71,7 +71,8 @@ import Spec
 - One block for each file of the candidate, with its complete text. No patches.
 - `=== keep: path` stands for a file that stays as it was in the last candidate.
 - `=== fault: implementation: why`, `=== fault: proof: why` or `=== fault: specification: why` says who is wrong after a
-  counterexample. `specification` calls a person and ends the branch.
+  counterexample. `specification` calls a person and ends the branch. So does `implementation` if the code is given, as a part
+  of the specification: then an agent can change neither.
 - `=== give up: why` ends the branch.
 
 Text around the blocks is ignored, and so is a code fence around the text of a file. If a file comes twice, the last one
@@ -105,6 +106,15 @@ When a counterexample is found, Mantis says what the evidence supports before an
 
 This is advice. The specification stays as it is until a person approves another.
 
+If the code is given, some things are different:
+
+- Before an agent is asked, the code is checked with nothing beside it. If that is enough, no agent is asked. If not, the first
+  prompt says what is open.
+- Code that was run and breaks the specification has no proof. So the run stops with the values and calls a person, instead of
+  asking for proofs that cannot exist.
+- `mantis spec draft` runs the code on some inputs. Where it and the draft disagree, there is a warning for the person. The
+  agent does not hear of it: it would fit the draft to the code, and a mistake in the code would become what is specified.
+
 ## When a run stops
 
 | What | Default | In `[limits]` |
@@ -119,8 +129,9 @@ An answer that is longer than `answer` (2 MB) or a command that takes longer tha
 
 `mantis prove` ends with 0 for a proof, 1 without one, 2 if Mantis itself could not go on, 3 if a person is needed, and 130
 if you interrupt it. A person is needed when an agent tries something forbidden (an axiom, another specification, a way
-around the kernel), when the specification or its approval has changed on disk during the run, or when an agent says that the
-specification is wrong. The first two stop all branches. After you have looked: `mantis prove --resume --acknowledge`.
+around the kernel), when the specification or its approval has changed on disk during the run, when code that is given does not
+do what the specification says, or when an agent says that the specification is wrong. All but the last stop all branches.
+After you have looked: `mantis prove --resume --acknowledge`.
 
 `[notify] command = ["notify-send", "{message}"]` is started when a person is needed.
 

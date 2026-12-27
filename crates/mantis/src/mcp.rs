@@ -283,7 +283,8 @@ impl Server {
                     return Err("wrong arguments: runs must be 1 to 1000000".into());
                 }
                 let (p, pinned, c) = self.ready(a.files, a.folder)?;
-                let c = match verify::clean(&pinned, &c) {
+                let given = verify::given(self.backend(&pinned.task.backend)?, &pinned.task);
+                let c = match verify::clean(&pinned, &c, given.is_some()) {
                     Ok(c) => c,
                     Err(v) => return Ok(short_evidence(&v)),
                 };
@@ -360,7 +361,8 @@ impl Server {
                         pinned.task.backend
                     )
                 })?;
-                let c = match verify::clean(&pinned, &c) {
+                let given = verify::given(self.backend(&pinned.task.backend)?, &pinned.task);
+                let c = match verify::clean(&pinned, &c, given.is_some()) {
                     Ok(c) => c,
                     Err(v) => return Ok(short_evidence(&v)),
                 };

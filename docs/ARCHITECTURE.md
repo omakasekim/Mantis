@@ -40,7 +40,8 @@ trait; the most important ones:
 - The specification comes from the task alone. A candidate must not be able to change what its words mean.
 - Everything that is trusted is listed, with version and hash.
 - If the backend can take code that is there already, `given_code` names its file in the specification. The candidate must
-  then not be able to put other code in its place.
+  then not be able to put other code in its place. An empty candidate is tried first, so a rejection of it has to say what is
+  missing.
 
 Add examples to `examples/NAME/`: a folder with `ABOUT.txt`, `spec`, `good`, and at least one `wrong-*`. They are built into
 the program for `mantis init`, and `crates/mantis/tests/examples.rs` runs all of them with the real checker.

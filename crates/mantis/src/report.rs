@@ -137,7 +137,7 @@ impl Report {
                 Event::Checked { failed, total, .. } => (*total == 0, failed.len()),
                 _ => (true, usize::MAX),
             };
-            s.branches.iter().filter_map(|b| b.last.as_ref()).min_by_key(|e| open(e))
+            s.branches.iter().filter_map(|b| b.last.as_ref()).chain(&s.alone).min_by_key(|e| open(e))
         });
         let mut r = match best {
             Some(Event::Checked { candidate, verdict, judgement, .. }) => {
@@ -241,6 +241,7 @@ impl Report {
                 let kind = match a.kind {
                     Alarm::Forbidden => "forbidden",
                     Alarm::Specification => "specification",
+                    Alarm::GivenCode => "the given code",
                     Alarm::Tampering => "changed on the disk",
                 };
                 vec![kind.into(), a.what.clone(), if a.acknowledged { "seen by a person" } else { "open" }.into()]

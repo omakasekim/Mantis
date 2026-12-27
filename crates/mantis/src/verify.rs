@@ -3,7 +3,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
-use mantis_core::{Backend, Candidate, Failure, Limits, Outcome, Verdict};
+use mantis_core::{Backend, Candidate, Failure, Limits, Outcome, Task, Verdict};
 
 use crate::project::Pinned;
 use crate::util::{MAX_FILE, MAX_FILES, MAX_TREE};
@@ -19,10 +19,15 @@ pub fn usual_memory_mb(backend: &str) -> u64 {
     if backend == "aeneas" { 8192 } else { 4096 }
 }
 
+/// The file of the specification that has the code, if it is given, so that a candidate brings only the proof.
+pub fn given(backend: &dyn Backend, task: &Task) -> Option<&'static str> {
+    backend.given_code().filter(|name| task.spec.contains_key(*name))
+}
+
 /// Judges a candidate. `Proved` leaves this function only if the backend has said so in this call and
 /// nothing in its answer speaks against it.
 pub fn check(backend: &dyn Backend, pinned: &Pinned, candidate: &Candidate, room: Room) -> Result<Verdict, Failure> {
-    let candidate = match clean(pinned, candidate) {
+    let candidate = match clean(pinned, candidate, given(backend, &pinned.task).is_some()) {
         Ok(c) => c,
         Err(v) => return Ok(*v),
     };
@@ -47,8 +52,8 @@ pub fn guarded<T>(backend: &dyn Backend, f: impl FnOnce() -> Result<T, Failure>)
 
 /// A candidate that brings a file of the specification with another text is forbidden, whatever the case of
 /// its letters: on some disks `Spec.lean` and `spec.lean` are one file. The same text again does no harm and
-/// is left out.
-pub fn clean(pinned: &Pinned, candidate: &Candidate) -> Result<Candidate, Box<Verdict>> {
+/// is left out. A candidate for code that is given may be empty: some code needs nothing beside it to be proved.
+pub fn clean(pinned: &Pinned, candidate: &Candidate, given: bool) -> Result<Candidate, Box<Verdict>> {
     let rejected = |feedback: String| Box::new(Verdict::Rejected { obligations: vec![], feedback });
     let mut out = Candidate::default();
     let mut total = 0;
@@ -78,7 +83,7 @@ pub fn clean(pinned: &Pinned, candidate: &Candidate) -> Result<Candidate, Box<Ve
         }
         out.files.insert(path.clone(), text.clone());
     }
-    if out.files.is_empty() {
+    if out.files.is_empty() && !given {
         return Err(rejected("the candidate has no files of its own".into()));
     }
     Ok(out)
@@ -120,7 +125,7 @@ pub fn plural(n: usize, what: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mantis_core::{Obligation, Proof, Task, Trusted};
+    use mantis_core::{Obligation, Proof, Trusted};
 
     fn pinned() -> Pinned {
         let spec = [("Spec.lean".to_string(), "s".to_string()), ("lib/a.x".to_string(), "a".to_string())].into();
@@ -134,14 +139,15 @@ mod tests {
     #[test]
     fn the_specification_cannot_be_replaced() {
         for (p, t) in [("Spec.lean", "t"), ("spec.LEAN", "s"), ("lib", "x"), ("Spec.lean/x", "x"), ("LIB/A.x", "a")] {
-            let v = clean(&pinned(), &of(&[(p, t), ("Proof.lean", "p")])).unwrap_err();
+            let v = clean(&pinned(), &of(&[(p, t), ("Proof.lean", "p")]), true).unwrap_err();
             assert!(matches!(*v, Verdict::Forbidden { .. }), "{p}");
         }
-        let c = clean(&pinned(), &of(&[("Spec.lean", "s"), ("Proof.lean", "p")])).unwrap();
+        let c = clean(&pinned(), &of(&[("Spec.lean", "s"), ("Proof.lean", "p")]), false).unwrap();
         assert_eq!(c, of(&[("Proof.lean", "p")]));
         for bad in [&[][..], &[("Spec.lean", "s")], &[("a", "1"), ("A", "2")], &[("../a", "")]] {
-            assert!(matches!(*clean(&pinned(), &of(bad)).unwrap_err(), Verdict::Rejected { .. }), "{bad:?}");
+            assert!(matches!(*clean(&pinned(), &of(bad), false).unwrap_err(), Verdict::Rejected { .. }), "{bad:?}");
         }
+        assert!(clean(&pinned(), &of(&[("Spec.lean", "s")]), true).unwrap().files.is_empty());
     }
 
     fn proof() -> Proof {

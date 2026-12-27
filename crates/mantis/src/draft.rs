@@ -3,13 +3,13 @@
 
 use std::sync::atomic::AtomicBool;
 
-use mantis_core::{Backend, Limits, Task};
+use mantis_core::{Backend, Candidate, Limits, Task};
 
 use crate::answer;
 use crate::project::{Format, Project};
 use crate::prompt;
 use crate::prove::call;
-use crate::util::Files;
+use crate::util::{Files, line};
 use crate::verify;
 
 pub struct Draft {
@@ -18,6 +18,24 @@ pub struct Draft {
 }
 
 const TRIES: u32 = 5;
+
+/// Runs the code that is given against the draft. That they differ is for a person to judge: an agent that heard of it
+/// would fit the draft to the code, and a mistake in the code would become what is specified.
+fn tried(backend: &dyn Backend, task: &Task, limits: &Limits) -> Option<String> {
+    match verify::guarded(backend, || backend.fuzz(task, &Candidate::default(), 2000, 0, limits)) {
+        Ok(None) => None,
+        Ok(Some(c)) => {
+            let values: Vec<String> = c.values.iter().map(|(n, v)| format!("{n} = {v}")).collect();
+            Some(format!(
+                "the code that is given does something else than this draft says, for example with {}. Either the draft is \
+                 wrong or the code. ({})",
+                line(&values.join(", "), 1000),
+                line(&c.explanation, 1000)
+            ))
+        }
+        Err(f) => Some(format!("the code that is given was not tried with this draft: {}", line(&f.0, 1000))),
+    }
+}
 
 /// Asks until the backend accepts the form of the draft. That says nothing about whether it is what the
 /// person wants.
@@ -60,9 +78,12 @@ pub fn draft(
                 let limits = Limits { time: l.check_time, memory_mb: l.check_memory_mb, work: work.path().into() };
                 let task = task(a.files);
                 match verify::guarded(backend, || backend.check_spec(&task, &limits)).map_err(|f| f.0)? {
-                    Ok(warnings) => return Ok(Draft { files: task.spec, warnings }),
+                    Ok(mut warnings) => {
+                        warnings.extend(given.iter().filter_map(|_| tried(backend, &task, &limits)));
+                        return Ok(Draft { files: task.spec, warnings });
+                    }
                     Err(why) => {
-                        warn(&format!("draft {n} is refused: {}", crate::util::line(&why, 300)));
+                        warn(&format!("draft {n} is refused: {}", line(&why, 300)));
                         last = Some((task.spec, why));
                         continue;
                     }

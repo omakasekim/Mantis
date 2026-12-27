@@ -22,11 +22,15 @@ pub struct Earlier {
     pub candidate: String,
 }
 
+/// The counterexample that says most: one that a run of the code has shown, or else the first one.
 pub fn first_refuted(obligations: &[Obligation]) -> Option<(&str, &Counterexample)> {
-    obligations.iter().find_map(|o| match &o.outcome {
-        Outcome::Refuted(c) => Some((o.name.as_str(), c)),
-        _ => None,
-    })
+    let all = || {
+        obligations.iter().filter_map(|o| match &o.outcome {
+            Outcome::Refuted(c) => Some((o.name.as_str(), c)),
+            _ => None,
+        })
+    };
+    all().find(|(_, c)| c.confirmed).or_else(|| all().next())
 }
 
 /// How many different implementations must fail on the same input before the specification is suspected.

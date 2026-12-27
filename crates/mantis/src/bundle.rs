@@ -57,6 +57,8 @@ fn names(p: &Proof) -> Vec<String> {
 pub struct Extra<'a> {
     pub approval: Option<&'a Approval>,
     pub report: &'a Report,
+    /// `verify::given`
+    pub given: Option<&'a str>,
     /// The files of the transcript.
     pub transcript: Files,
 }
@@ -77,7 +79,7 @@ pub fn make(pinned: &Pinned, candidate: &Candidate, proof: &Proof, extra: Extra)
     }
     files.insert("report.md".into(), extra.report.markdown());
     files.insert("report.html".into(), extra.report.html());
-    files.insert("README.md".into(), readme(pinned, proof));
+    files.insert("README.md".into(), readme(pinned, proof, extra.given));
     if let Some(p) = files.keys().find(|p| !mantis_core::safe_path(p)) {
         return Err(format!("the backend gave evidence with the name {p:?}, which cannot be written"));
     }
@@ -141,7 +143,14 @@ fn quoted(argv: &[String]) -> String {
     argv.iter().map(word).collect::<Vec<_>>().join(" ")
 }
 
-fn readme(pinned: &Pinned, proof: &Proof) -> String {
+fn readme(pinned: &Pinned, proof: &Proof, given: Option<&str>) -> String {
+    let claim = match given {
+        None => "the files in `candidate` meet the specification in `spec`".to_string(),
+        Some(code) => format!(
+            "the code in `spec/{code}` does what the rest of `spec` says. If the proof needs something beside it, that is in \
+             `candidate`"
+        ),
+    };
     let own = if proof.recheck.is_empty() {
         "This backend gives no evidence that can be checked without Mantis.".to_string()
     } else {
@@ -152,7 +161,7 @@ fn readme(pinned: &Pinned, proof: &Proof) -> String {
     };
     let list = |v: &[String]| v.iter().map(|a| format!("- {}\n", crate::util::line(a, 2000))).collect::<String>();
     format!(
-        "# A proof to check\n\nThis folder claims that the files in `candidate` meet the specification in `spec`. Do not \
+        "# A proof to check\n\nThis folder claims that {claim}. Do not \
          believe it: check it.\n\n1. Read the files in `spec`. They are the claim, and no program can tell you whether they say \
          what you want.\n2. Run Mantis, your own copy, with the hash of the task that you have read or that you approved \
          earlier:\n\n       mantis recheck --task-hash {} .\n\n   It takes nothing from this folder but the specification and the \

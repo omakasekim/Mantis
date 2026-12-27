@@ -15,7 +15,7 @@ use crate::bundle::{self, Expect, Extra};
 use crate::doctor::{self, State as Found};
 use crate::judge::{first_refuted, judge};
 use crate::log::{Blobs, EVENTS, Event, Log, Outcome, read_events};
-use crate::project::{Approval, CONFIG, Pinned, Project, home, parse_duration};
+use crate::project::{Approval, CANDIDATE, CONFIG, Pinned, Project, home, parse_duration};
 use crate::prove::{Finish, Run, State, new_id};
 use crate::report::{Report, items, short_evidence};
 use crate::util::{Files, clean, digits_only, iso, line, now_ms, read_text, read_tree, write_atomic, write_tree};
@@ -194,7 +194,7 @@ enum SpecCommand {
 #[derive(Args)]
 struct CheckArgs {
     /// The folder of the candidate
-    #[arg(default_value = "candidate")]
+    #[arg(default_value = CANDIDATE)]
     candidate: PathBuf,
     /// Print it as JSON
     #[arg(long)]
@@ -207,7 +207,7 @@ struct CheckArgs {
 #[derive(Args)]
 struct FuzzArgs {
     /// The folder of the candidate
-    #[arg(default_value = "candidate")]
+    #[arg(default_value = CANDIDATE)]
     candidate: PathBuf,
     /// How many inputs to try
     #[arg(long, default_value_t = 10_000)]
@@ -561,7 +561,7 @@ fn make_with_code(folder: &Path, code: &Path, a: &InitArgs, tools: &Tools) -> Re
         "Made {shown}. The code is in {shown}/spec/{at}, a part of the specification: nobody changes it, and only the proof \
          is asked for.\n\nNext:\n  cd {shown}\n  mantis spec guide      how a specification for {backend} is written\n  \
          write it into the folder spec, or name an agent in mantis.toml and use `mantis spec draft`\n  mantis spec check\n  \
-         mantis spec approve\n"
+         mantis spec approve\n  mantis check           may be enough; if not, an agent helps: mantis prove\n"
     ));
     Ok(YES)
 }
@@ -790,8 +790,12 @@ fn approve(tools: &Tools, p: &Project, hash: Option<String>, by: Option<String>)
 }
 
 /// A folder as the person names it: from where they are, or else from the project.
-fn candidate_at(p: &Project, folder: &Path) -> Result<Candidate, String> {
+fn candidate_at(p: &Project, folder: &Path, given: Option<&str>) -> Result<Candidate, String> {
     let there = if folder.exists() || folder.is_absolute() { folder.to_path_buf() } else { p.root.join(folder) };
+    if let Some(code) = given.filter(|_| folder == Path::new(CANDIDATE) && !there.exists()) {
+        eprintln!("There is no folder {CANDIDATE}, so {code} is checked with nothing beside it.");
+        return Ok(Candidate::default());
+    }
     if !there.is_dir() {
         return Err(format!("there is no folder {}", folder.display()));
     }
@@ -810,7 +814,8 @@ pub fn trusted_lines(all: &[mantis_core::Trusted]) -> Vec<String> {
     by.iter().map(|(v, w)| line(&format!("{} [{v}]", w.join("; ")), 1000)).collect()
 }
 
-fn show_verdict(l: &Look, pinned: &Pinned, v: &Verdict) -> u8 {
+/// `given` is `verify::given`.
+fn show_verdict(l: &Look, pinned: &Pinned, given: Option<&str>, v: &Verdict) -> u8 {
     // What is proved for several ways through a program is one line.
     let proved = |all: &[mantis_core::Obligation]| {
         let mut by: Vec<(&str, usize)> = Vec::new();
@@ -843,7 +848,10 @@ fn show_verdict(l: &Look, pinned: &Pinned, v: &Verdict) -> u8 {
     match v {
         Verdict::Proved(p) => {
             proved(&p.obligations);
-            out(&format!("\n{}: the candidate meets the specification.\n", l.good("Proved")));
+            let what = given.map_or("the candidate meets the specification".into(), |code| {
+                format!("{code}, the code that is given, does what the specification says")
+            });
+            out(&format!("\n{}: {what}.\n", l.good("Proved")));
             out(&format!("Task {}\n\nThe claim leaves out:\n", pinned.hash()));
             p.assumptions.iter().for_each(|a| out(&format!("- {}\n", line(a, 2000))));
             let axioms = if p.axioms.is_empty() { "none".into() } else { line(&p.axioms.join(", "), 1000) };
@@ -878,7 +886,8 @@ fn check(p: &Project, a: CheckArgs, tools: &Tools) -> Result<u8, String> {
     leave_on_interrupt();
     let pinned = p.approved_task()?;
     let backend = tools.backend(&pinned.task.backend)?;
-    let c = candidate_at(p, &a.candidate)?;
+    let given = verify::given(backend, &pinned.task);
+    let c = candidate_at(p, &a.candidate, given)?;
     let v = verify::check(backend, &pinned, &c, room(p, a.time)).map_err(|f| f.0)?;
     if a.json {
         json_out(&short_evidence(&v));
@@ -888,16 +897,17 @@ fn check(p: &Project, a: CheckArgs, tools: &Tools) -> Result<u8, String> {
             Verdict::Forbidden { .. } => PERSON,
         });
     }
-    Ok(show_verdict(&Look::new(std::io::stdout().is_terminal()), &pinned, &v))
+    Ok(show_verdict(&Look::new(std::io::stdout().is_terminal()), &pinned, given, &v))
 }
 
 fn fuzz(p: &Project, a: FuzzArgs, tools: &Tools) -> Result<u8, String> {
     leave_on_interrupt();
     let pinned = p.approved_task()?;
     let backend = tools.backend(&pinned.task.backend)?;
-    let c = match verify::clean(&pinned, &candidate_at(p, &a.candidate)?) {
+    let given = verify::given(backend, &pinned.task);
+    let c = match verify::clean(&pinned, &candidate_at(p, &a.candidate, given)?, given.is_some()) {
         Ok(c) => c,
-        Err(v) => return Ok(show_verdict(&Look::new(false), &pinned, &v)),
+        Err(v) => return Ok(show_verdict(&Look::new(false), &pinned, given, &v)),
     };
     let work = verify::folder().map_err(|f| f.0)?;
     let r = room(p, None);
@@ -969,6 +979,10 @@ fn event_line(l: &Look, s: &State, e: &Event) -> Option<String> {
         Event::Working { .. } | Event::Answered { .. } | Event::Ended { .. } => return None,
         Event::AgentFailed { branch, .. } | Event::Unusable { branch, .. } => {
             format!("[{}] {}", line(&name(branch), 40), line(&last(branch), 400))
+        }
+        Event::Checked { attempt: 0, proved, .. } => {
+            let text = "The code was checked with nothing beside it: ".to_string();
+            if *proved { l.good(&(text + "proved")) } else { l.soft(&(text + "not proved that way")) }
         }
         Event::Checked { branch, proved, forbidden, .. } => {
             let text = format!("[{}] {}", line(&name(branch), 40), line(&last(branch), 400));
@@ -1054,7 +1068,10 @@ fn prove(mut p: Project, a: ProveArgs, tools: &Tools) -> Result<u8, String> {
             if lemmas > 0 {
                 eprintln!("{} kept for later proofs.", plural(lemmas, "lemma"));
             }
-            eprintln!("The candidate is in {}. `mantis bundle` packs it with its proof.", to.display());
+            match to {
+                Some(to) => eprintln!("The candidate is in {}. `mantis bundle` packs it with its proof.", to.display()),
+                None => eprintln!("`mantis bundle` packs it with its proof."),
+            }
             YES
         }
         Outcome::NotProved => {
@@ -1078,16 +1095,19 @@ fn attempts(s: &State) -> usize {
 }
 
 /// Puts what was proved where a person finds it, and its lemmas where the next run does.
-fn keep(p: &Project, pinned: &Pinned, s: &State, folder: &Path) -> Result<(PathBuf, usize), String> {
+fn keep(p: &Project, pinned: &Pinned, s: &State, folder: &Path) -> Result<(Option<PathBuf>, usize), String> {
     let Some(Event::Checked { candidate, candidate_hash, .. }) = &s.winner else {
         return Err("the run has no proof".into());
     };
     let c: Candidate = Blobs(folder.join("blobs")).get_json(candidate)?;
-    let mut to = p.root.join("candidate");
+    if c.files.is_empty() {
+        return Ok((None, 0));
+    }
+    let mut to = p.root.join(CANDIDATE);
     let there = to.exists() && read_tree(&to, true).map_or(true, |t| !t.is_empty() && t != c.files);
     if there {
         // Something of the person's is there.
-        to = folder.join("candidate");
+        to = folder.join(CANDIDATE);
     }
     write_tree(&to, &c.files)?;
     let mut added = 0;
@@ -1107,7 +1127,7 @@ fn keep(p: &Project, pinned: &Pinned, s: &State, folder: &Path) -> Result<(PathB
             Err(e) => eprintln!("mantis: the lemmas were not kept: {e}"),
         }
     }
-    Ok((to, added))
+    Ok((Some(to), added))
 }
 
 fn runs(p: &Project, json: bool) -> Result<u8, String> {
@@ -1169,9 +1189,10 @@ fn make_bundle(p: &Project, a: BundleArgs, tools: &Tools) -> Result<u8, String> 
     leave_on_interrupt();
     let pinned = p.approved_task()?;
     let backend = tools.backend(&pinned.task.backend)?;
+    let given = verify::given(backend, &pinned.task);
     let mut run = None;
     let candidate = match &a.candidate {
-        Some(f) => candidate_at(p, f)?,
+        Some(f) => candidate_at(p, f, given)?,
         None => {
             let mut found = None;
             let ids = a.run.clone().map_or_else(|| run_ids(p).into_iter().rev().collect(), |r| vec![r]);
@@ -1192,10 +1213,10 @@ fn make_bundle(p: &Project, a: BundleArgs, tools: &Tools) -> Result<u8, String> 
         }
     };
     // The transcript says it was proved. That is not enough: it is checked again, now.
-    let candidate = verify::clean(&pinned, &candidate).unwrap_or(candidate);
+    let candidate = verify::clean(&pinned, &candidate, given.is_some()).unwrap_or(candidate);
     let v = verify::check(backend, &pinned, &candidate, room(p, None)).map_err(|f| f.0)?;
     let Verdict::Proved(proof) = &v else {
-        show_verdict(&Look::new(std::io::stdout().is_terminal()), &pinned, &v);
+        show_verdict(&Look::new(std::io::stdout().is_terminal()), &pinned, given, &v);
         eprintln!("mantis: no bundle: only what is proved can be packed");
         return Ok(if matches!(v, Verdict::Forbidden { .. }) { PERSON } else { NO });
     };
@@ -1209,7 +1230,7 @@ fn make_bundle(p: &Project, a: BundleArgs, tools: &Tools) -> Result<u8, String> 
     }
     let approval = p.approval()?;
     let files =
-        bundle::make(&pinned, &candidate, proof, Extra { approval: approval.as_ref(), report: &r, transcript })?;
+        bundle::make(&pinned, &candidate, proof, Extra { approval: approval.as_ref(), report: &r, given, transcript })?;
     let to = a.output.unwrap_or_else(|| {
         let plain: String = pinned
             .task
@@ -1246,8 +1267,9 @@ fn recheck(a: RecheckArgs, tools: &Tools) -> Result<u8, String> {
         return Ok(code);
     }
     let l = Look::new(std::io::stdout().is_terminal());
+    let given = verify::given(tools.backend(&r.pinned.task.backend)?, &r.pinned.task);
     if let Some(p) = &r.proof {
-        show_verdict(&l, &r.pinned, &Verdict::Proved(p.clone()));
+        show_verdict(&l, &r.pinned, given, &Verdict::Proved(p.clone()));
         out("\n");
     }
     r.notes.iter().for_each(|n| out(&format!("Note: {}\n", line(n, 1000))));

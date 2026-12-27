@@ -12,7 +12,8 @@
 //!
 //! The candidate is `f.toy`: one line `f = EXPRESSION`, and any number of lines `lemma EXPRESSION`, which
 //! have to hold as well. `axiom EXPRESSION` would be believed without a proof, and is forbidden. If the specification
-//! has a file `code.toy`, the line `f = EXPRESSION` is there and not in the candidate.
+//! has a file `code.toy`, the line `f = EXPRESSION` is there and not in the candidate, which may then be empty; unless
+//! `code.toy` has a line `needs a lemma` too.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -121,6 +122,7 @@ struct Spec {
     ranges: Vec<(i64, i64)>,
     ensures: Vec<(String, Node)>,
     given: Option<String>,
+    needs_lemma: bool,
 }
 
 fn lines(text: &str) -> impl Iterator<Item = &str> {
@@ -161,7 +163,8 @@ fn spec(task: &Task) -> Result<Spec, String> {
         parse(e, &names[..ranges.len()]).map_err(|w| format!("{GIVEN}: {w}"))?;
         Ok::<_, String>(e.to_string())
     });
-    Ok(Spec { names, ranges, ensures, given: given.transpose()? })
+    let needs_lemma = task.spec.get(GIVEN).is_some_and(|t| lines(t).any(|l| l == "needs a lemma"));
+    Ok(Spec { names, ranges, ensures, given: given.transpose()?, needs_lemma })
 }
 
 struct Code {
@@ -171,7 +174,12 @@ struct Code {
 
 fn code(s: &Spec, c: &Candidate) -> Result<Code, Box<Verdict>> {
     let no = |feedback: String| Box::new(Verdict::Rejected { obligations: vec![], feedback });
-    let text = c.files.get("f.toy").filter(|_| c.files.len() == 1);
+    let nothing = String::new();
+    let text = match c.files.len() {
+        0 if s.given.is_some() => Some(&nothing),
+        1 => c.files.get("f.toy"),
+        _ => None,
+    };
     let text = text.ok_or_else(|| no("the candidate has to be the one file f.toy".into()))?;
     let inputs = &s.names[..s.ranges.len()];
     let (mut f, mut lemmas) = (None, vec![]);
@@ -187,6 +195,9 @@ fn code(s: &Spec, c: &Candidate) -> Result<Code, Box<Verdict>> {
         } else {
             return Err(no(format!("{l:?} is neither f = nor lemma")));
         }
+    }
+    if s.needs_lemma && lemmas.is_empty() {
+        return Err(no("bring a lemma".into()));
     }
     if let Some(e) = &s.given {
         f = parse(e, inputs).ok();
@@ -278,7 +289,11 @@ impl Backend for Toy {
         let mut obligations: Vec<Obligation> = claims
             .map(|(kind, (text, claim))| {
                 let begun = Instant::now();
-                let outcome = show(&s, &k.f, claim, limits.time);
+                let mut outcome = show(&s, &k.f, claim, limits.time);
+                // A lemma is the candidate's own. That it is false says nothing about the code.
+                if let (Outcome::Refuted(c), "lemma") = (&mut outcome, kind) {
+                    c.confirmed = false;
+                }
                 Obligation { name: format!("{kind} {text}"), outcome, millis: begun.elapsed().as_millis() as u64 }
             })
             .collect();

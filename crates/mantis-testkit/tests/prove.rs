@@ -99,6 +99,45 @@ fn blaming_the_specification_calls_a_person_and_changes_nothing() {
 }
 
 #[test]
+fn code_that_is_given_stays_and_nobody_is_asked_in_vain() {
+    let with = |code: &str, roles: &[&str]| {
+        let p = Project::new(&roles.iter().map(|r| agent(&[r], "")).collect::<String>());
+        std::fs::write(p.path("p/spec/code.toy"), code).unwrap();
+        p.approve();
+        p
+    };
+    let attempts = |p: &Project| p.report()["run"]["branches"][0]["attempts"].as_u64().unwrap();
+    let (right, wrong) = ("f = (x + y) % 256\n", "f = x + y\n");
+    let hard = &format!("{right}needs a lemma\n");
+
+    // It needs nothing beside it, so no agent is asked, however many there are.
+    let p = with(right, &["crash", "stall"]);
+    p.run(&["prove"]).is(0).says("no agent was asked");
+    assert_eq!(attempts(&p), 0);
+    p.run(&["bundle", "-o", "b"]).is(0);
+    p.run(&["recheck", "--task-hash", &p.hash(), "b"]).is(0);
+
+    // An agent hears what is open. A lemma of its own that is false says nothing about the code.
+    let p = with(hard, &["lemma"]);
+    p.run(&["prove"]).is(0).says("in attempt 2");
+    // Other code in the candidate does not help it.
+    let p = with(hard, &["right"]);
+    p.run(&["prove"]).is(1).says("neither f = nor lemma");
+
+    // Code that is wrong has no proof, so no agent is asked for one.
+    let p = with(wrong, &["crash", "stall"]);
+    p.run(&["prove"]).is(3).says("the code that is given does not do what the specification says").says("x = ");
+    assert_eq!((attempts(&p), p.report()["run"]["alarms"][0]["kind"].clone()), (0, "given_code".into()));
+    p.run(&["bundle"]).is(2).says("no run has a proof");
+    // An agent that says so is not asked for another implementation. With code of its own it is.
+    let p = with(hard, &["blame-code"]);
+    p.run(&["prove"]).is(3).says("says that the code that is given is wrong: it does not wrap around");
+    assert_eq!(attempts(&p), 1);
+    let p = Project::new(&agent(&["blame-code"], ""));
+    p.run(&["prove"]).is(1).says("there is no file in the answer");
+}
+
+#[test]
 fn a_changed_specification_on_the_disk_is_noticed() {
     let p = Project::new(&agent(&["tamper"], "protect = false"));
     p.run(&["prove"]).is(3).says("changed on the disk");
@@ -217,6 +256,11 @@ fn drafts_are_for_a_person() {
     p.run(&["spec", "draft", "add two bytes"]).is(3).says("This is a draft").says("--- spec.toy");
     p.run(&["spec", "accept"]).is(0);
     assert_eq!(std::fs::read_to_string(p.path("p/spec/code.toy")).unwrap(), code);
+    // Which of the two is wrong if they do not agree, a person has to say.
+    std::fs::write(p.path("p/spec/code.toy"), "f = x + y\n").unwrap();
+    let o = p.run(&["spec", "draft", "add two bytes"]).is(3).says("does something else than this draft says");
+    assert!(o.out.contains("y = 1") && !o.err.contains("draft 2"), "{} {}", o.out, o.err);
+    std::fs::write(p.path("p/spec/code.toy"), code).unwrap();
     p.config(&agent(&["draft-code"], ""));
     p.run(&["spec", "draft", "add two bytes"]).is(2).says("stays as it is");
 }

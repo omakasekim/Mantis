@@ -11,6 +11,8 @@ use crate::util::{read_text, read_tree, write_atomic};
 pub const CONFIG: &str = "mantis.toml";
 pub const APPROVAL: &str = "mantis.approval.json";
 pub const STATE: &str = ".mantis";
+/// The folder for the code and its proof.
+pub const CANDIDATE: &str = "candidate";
 
 /// The axioms that a backend is built on, and that need no word of a person. A result names them all the same.
 fn own_axioms(backend: &str) -> &'static [&'static str] {

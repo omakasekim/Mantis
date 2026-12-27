@@ -76,6 +76,8 @@ pub struct State {
     /// The event of each candidate that was checked, by its hash.
     pub seen: BTreeMap<String, Event>,
     pub refuted: Vec<Earlier>,
+    /// What the checker has said of code that is given, with nothing beside it: attempt 0, which is no agent's.
+    pub alone: Option<Event>,
     pub winner: Option<Event>,
     pub ended: Option<(Outcome, String)>,
 }
@@ -149,26 +151,21 @@ impl State {
                 b.history.push(format!("{attempt}: could not be read, {}", line(why, 200)));
             }
             Event::Checked {
-                branch, attempt, candidate_hash, proved, failed, total, said, refuted, forbidden, ..
+                branch,
+                attempt,
+                candidate_hash,
+                proved,
+                failed,
+                total,
+                said,
+                refuted,
+                forbidden,
+                given_is_wrong,
+                ..
             } if *branch < known => {
-                let b = &mut self.branches[*branch];
-                b.step = Step::Ask;
-                b.unusable = None;
-                b.last = Some(event.clone());
-                if *proved {
-                    b.history.push(format!("{attempt}: proved"));
-                    self.winner.get_or_insert_with(|| event.clone());
-                    return;
-                }
-                if self.seen.contains_key(candidate_hash) {
-                    b.repeats += 1;
-                } else {
-                    b.repeats = 0;
-                }
-                for f in failed {
-                    *b.fails.entry(f.clone()).or_default() += 1;
-                }
-                let mut what = if *total == 0 {
+                let mut what = if *proved {
+                    "proved".to_string()
+                } else if *total == 0 {
                     "does not check".to_string()
                 } else {
                     format!("{} of {total} proved", total - failed.len().min(*total))
@@ -190,10 +187,42 @@ impl State {
                 }
                 if let Some(f) = forbidden {
                     what = format!("forbidden, {}", line(f, 200));
-                    b.ended = Some((Why::Alarm, f.clone()));
-                    self.alarms.push((*branch, Alarm::Forbidden, format!("{}: {f}", b.name)));
                 }
-                b.history.push(format!("{attempt}: {what}"));
+                let b = &mut self.branches[*branch];
+                if *attempt == 0 {
+                    self.alone = Some(event.clone());
+                } else {
+                    b.step = Step::Ask;
+                    b.unusable = None;
+                    b.last = Some(event.clone());
+                    b.history.push(format!("{attempt}: {what}"));
+                }
+                if *proved {
+                    self.winner.get_or_insert_with(|| event.clone());
+                    return;
+                }
+                if *attempt > 0 {
+                    b.repeats = if self.seen.contains_key(candidate_hash) { b.repeats + 1 } else { 0 };
+                    for f in failed {
+                        *b.fails.entry(f.clone()).or_default() += 1;
+                    }
+                }
+                if let Some(f) = forbidden {
+                    b.ended = Some((Why::Alarm, f.clone()));
+                    let who = if *attempt == 0 { "the code that is given" } else { &b.name };
+                    self.alarms.push((*branch, Alarm::Forbidden, format!("{who}: {f}")));
+                }
+                if let Some((name, c)) = refuted.as_ref().filter(|_| *given_is_wrong) {
+                    let values: Vec<String> = c.values.iter().map(|(n, v)| format!("{n} = {v}")).collect();
+                    let why = format!(
+                        "the code that is given does not do what the specification says, so there is no proof. {} is false for \
+                         {}. Either the code is wrong, or the specification asks for something else",
+                        line(name, 300),
+                        line(&values.join(", "), 1000)
+                    );
+                    b.ended = Some((Why::Alarm, why.clone()));
+                    self.alarms.push((*branch, Alarm::GivenCode, why));
+                }
                 self.seen.entry(candidate_hash.clone()).or_insert_with(|| event.clone());
             }
             Event::Alarm { branch, kind, what } => {
@@ -302,6 +331,8 @@ struct Work<'a> {
     checks: Mutex<usize>,
     free: Condvar,
     broken: Mutex<Option<String>>,
+    /// Held while code that is given is checked alone. No branch asks before that is done.
+    alone: Mutex<()>,
     agents: Vec<&'a AgentConfig>,
 }
 
@@ -380,6 +411,7 @@ impl Run<'_> {
             checks: Mutex::new(self.project.config.limits.checks),
             free: Condvar::new(),
             broken: Mutex::new(None),
+            alone: Mutex::new(()),
             agents,
         };
         work.all()
@@ -421,8 +453,12 @@ impl Work<'_> {
             let s = &lock(&self.shared).state;
             let alarm = s.open_alarms().first();
             if let Some(Event::Checked { branch, attempt, .. }) = &s.winner {
-                let name = &s.branches[*branch].name;
-                Some((Outcome::Proved, format!("{name} found it in attempt {attempt}")))
+                let how = if *attempt == 0 {
+                    "the code needs nothing beside it, so no agent was asked".to_string()
+                } else {
+                    format!("{} found it in attempt {attempt}", s.branches[*branch].name)
+                };
+                Some((Outcome::Proved, how))
             } else if let Some(a) = alarm.filter(|_| s.stopped() || s.branches.iter().all(|b| b.ended.is_some())) {
                 Some((Outcome::NeedsPerson, a.2.clone()))
             } else if s.branches.iter().all(|b| b.ended.is_some()) {
@@ -476,7 +512,21 @@ impl Work<'_> {
         lock(&self.shared).state.branches[branch].clone()
     }
 
+    /// Code that is given may need nothing beside it, and then no agent is asked. If it is wrong, none is asked in vain.
+    fn alone(&self) -> Result<(), Stop> {
+        let _others_wait = lock(&self.alone);
+        if self.halted() {
+            return Err(Stop::Halted);
+        }
+        if verify::given(self.run.backend, &self.run.pinned.task).is_none() || lock(&self.shared).state.alone.is_some()
+        {
+            return Ok(());
+        }
+        self.decide(0, 0, Candidate::default(), None)
+    }
+
     fn branch(&self, i: usize) -> Result<(), Stop> {
+        self.alone()?;
         let limits = &self.run.project.config.limits;
         loop {
             if self.halted() {
@@ -534,9 +584,11 @@ impl Work<'_> {
     fn prompt(&self, i: usize, b: &Branch, attempt: u32) -> Result<String, String> {
         let agent = self.agents[i];
         let mut last = None;
-        if let Some(Event::Checked { candidate, verdict, judgement, .. }) = &b.last {
+        let alone = lock(&self.shared).state.alone.clone();
+        if let Some(Event::Checked { attempt, candidate, verdict, judgement, .. }) = b.last.as_ref().or(alone.as_ref())
+        {
             last = Some(Last {
-                candidate: Some(self.blobs.get_json(candidate)?),
+                candidate: if *attempt == 0 { None } else { Some(self.blobs.get_json(candidate)?) },
                 verdict: Some(self.blobs.get_json(verdict)?),
                 judgement: judgement.clone(),
                 unusable: None,
@@ -656,8 +708,12 @@ impl Work<'_> {
             Ok(a) => a,
             Err(why) => return unusable(why),
         };
-        if let Some(f) = a.fault.as_ref().filter(|f| f.side == Side::Specification) {
-            let what = format!("{} says that the specification is wrong: {}", b.name, line(&f.reason, 1000));
+        // Code that is given can no more be changed by an agent than the rest of the specification.
+        let given = verify::given(self.run.backend, &self.run.pinned.task).is_some();
+        let fixed = |side: Side| side == Side::Specification || (given && side == Side::Implementation);
+        if let Some(f) = a.fault.as_ref().filter(|f| fixed(f.side)) {
+            let wrong = if f.side == Side::Specification { "the specification" } else { "the code that is given" };
+            let what = format!("{} says that {wrong} is wrong: {}", b.name, line(&f.reason, 1000));
             self.record(Event::Alarm { branch, kind: Alarm::Specification, what: what.clone() }, false)?;
             self.notify(&what);
             return Ok(());
@@ -665,6 +721,9 @@ impl Work<'_> {
         if let Some(why) = &a.give_up {
             let what = format!("the agent gave up: {}", line(why, 1000));
             return self.record(Event::BranchEnded { branch, why: Why::GaveUp, what }, false);
+        }
+        if a.is_empty() {
+            return unusable(answer::NO_FILE.into());
         }
         let before: Candidate = match &b.last {
             Some(Event::Checked { candidate, .. }) => self.blobs.get_json(candidate)?,
@@ -677,7 +736,18 @@ impl Work<'_> {
                 None => return unusable(format!("it keeps {k}, which its last candidate did not have")),
             }
         }
-        let candidate = Candidate { files: a.files };
+        self.decide(branch, attempt, Candidate { files: a.files }, a.fault)
+    }
+
+    /// Has the checker decide about a candidate, and writes it down.
+    fn decide(
+        &self,
+        branch: usize,
+        attempt: u32,
+        candidate: Candidate,
+        fault: Option<answer::Fault>,
+    ) -> Result<(), Stop> {
+        let given = verify::given(self.run.backend, &self.run.pinned.task).is_some();
         let candidate_hash = hash_files(&candidate.files);
         let known = lock(&self.shared).state.seen.get(&candidate_hash).cloned();
         // What is forbidden is so every time, and a person hears of it every time.
@@ -690,10 +760,11 @@ impl Work<'_> {
             refuted,
             judgement,
             forbidden: forbidden @ None,
+            given_is_wrong: given_is_wrong @ false,
             ..
         }) = known
         {
-            let (proved, millis, fault) = (false, 0, a.fault);
+            let (proved, millis) = (false, 0);
             let e = Event::Checked {
                 branch,
                 attempt,
@@ -706,6 +777,7 @@ impl Work<'_> {
                 said,
                 millis,
                 forbidden,
+                given_is_wrong,
                 refuted,
                 judgement,
                 fault,
@@ -741,7 +813,13 @@ impl Work<'_> {
             _ => None,
         };
         let refuted = first_refuted(obligations).map(|(n, c)| (n.to_string(), c.clone()));
-        let judgement = refuted.as_ref().map(|(n, c)| judge(n, c, &candidate_hash, &lock(&self.shared).state.refuted));
+        // A run of the code has shown it, so it does not depend on what the candidate says.
+        let given_is_wrong = given && refuted.as_ref().is_some_and(|(_, c)| c.confirmed);
+        let judgement = refuted.as_ref().map(|(n, c)| {
+            // Candidates for code that is given are no different implementations.
+            let earlier = if given { vec![] } else { lock(&self.shared).state.refuted.clone() };
+            judge(n, c, &candidate_hash, &earlier)
+        });
         let e = Event::Checked {
             branch,
             attempt,
@@ -758,10 +836,11 @@ impl Work<'_> {
             millis: now_ms().saturating_sub(began),
             refuted,
             judgement,
-            fault: a.fault,
+            fault,
             forbidden: forbidden.clone(),
+            given_is_wrong,
         };
-        self.record(e, proved || forbidden.is_some())
+        self.record(e, proved || forbidden.is_some() || given_is_wrong)
     }
 
     fn turn(&self) -> Result<Turn<'_>, Stop> {

@@ -32,6 +32,12 @@ the text of the file, exactly as it shall be
 Text around these blocks is ignored.
 ";
 
+/// For a task whose code is given.
+const GIVEN: &str = "\
+- The code is given and stays as it is; send only what proves it. If you find that it does not do what the specification
+  says, do not look for a proof: say that the implementation is at fault, and why. That calls a person too.
+";
+
 const FORMAT_JSON: &str = "\
 Answer with one JSON object:
 {\"files\": {\"path/of/the/file\": \"its complete text\"}}
@@ -45,6 +51,7 @@ Answer with one JSON object:
 
 /// The last attempt of a branch.
 pub struct Last {
+    /// `None` beside a verdict: it is about code that is given, with nothing beside it.
     pub candidate: Option<Candidate>,
     pub verdict: Option<Verdict>,
     pub judgement: Option<Judgement>,
@@ -117,7 +124,11 @@ fn feedback(last: &Last, room: usize) -> String {
     }
     match &last.verdict {
         Some(Verdict::Rejected { obligations: o, feedback }) => {
-            s.push_str("The checker has rejected your last candidate.\n");
+            s.push_str(if last.candidate.is_some() {
+                "The checker has rejected your last candidate.\n"
+            } else {
+                "The code was checked with nothing beside it, and the checker does not call it proved. What is missing:\n"
+            });
             if !o.is_empty() {
                 s.push_str(&obligations(o, clip(feedback.trim(), room).as_ref()));
             }
@@ -168,6 +179,9 @@ pub fn prove(backend: &dyn Backend, task: &Task, s: &Situation, format: Format, 
     }
     let mut tail = String::from("\n# How to answer\n\n");
     tail.push_str(if format == Format::Json { FORMAT_JSON } else { FORMAT });
+    if crate::verify::given(backend, task).is_some() {
+        tail.push_str(GIVEN);
+    }
     let fixed = head.len() + tail.len();
     // Less than this for all the rest would leave an agent blind.
     let Some(mut room) = room.checked_sub(fixed).filter(|r| *r >= 1024 || s.last.is_none()) else {
@@ -189,7 +203,8 @@ pub fn prove(backend: &dyn Backend, task: &Task, s: &Situation, format: Format, 
     };
     if let Some(last) = &s.last {
         let text = clip(&feedback(last, (room / 2).min(24_000)), room.saturating_sub(200));
-        add("What is wrong with your last answer", text, &mut room);
+        let of_nobody = last.candidate.is_none() && last.unusable.is_none();
+        add(if of_nobody { "What is open" } else { "What is wrong with your last answer" }, text, &mut room);
         if let Some(c) = &last.candidate
             && !add("Your last candidate", fenced(&c.files), &mut room)
         {

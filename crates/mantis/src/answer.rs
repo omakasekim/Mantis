@@ -197,12 +197,19 @@ pub fn read_json(text: &str) -> Result<Answer, String> {
 }
 
 fn whole(a: Answer) -> Result<Answer, String> {
-    // Who only blames the specification has said all there is to say.
-    let blames = a.fault.as_ref().is_some_and(|f| f.side == Side::Specification);
-    if a.files.is_empty() && a.keep.is_empty() && a.give_up.is_none() && !blames {
-        return Err("there is no file in the answer".into());
+    if a.is_empty() && a.give_up.is_none() && a.fault.is_none() {
+        return Err(NO_FILE.into());
     }
     Ok(a)
+}
+
+pub const NO_FILE: &str = "there is no file in the answer";
+
+impl Answer {
+    /// Whether it brings no candidate. Who blames what no agent can change has said all there is to say without one.
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.keep.is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -252,7 +259,8 @@ mod tests {
     fn what_is_no_answer() {
         assert!(read("I cannot do that.").unwrap_err().contains("no line"));
         assert!(read("=== end").unwrap_err().contains("no line"));
-        assert!(read("=== fault: implementation: x").unwrap_err().contains("no file"));
+        assert!(read_json("{\"files\": {}}").unwrap_err().contains("no file"));
+        assert!(read("=== fault: implementation: x").unwrap().is_empty());
         assert!(read("=== fault: nobody").is_err());
         assert!(read("=== fault: specification: contradictory").unwrap().files.is_empty());
         assert_eq!(read("=== give up: too hard").unwrap().give_up.unwrap(), "too hard");
