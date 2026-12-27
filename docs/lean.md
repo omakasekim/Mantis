@@ -73,7 +73,7 @@ cannot hold together, and when no claim speaks of a function. It tries this with
   Kernels before 4.33.1 have accepted false proofs (lean4 #14806, #14807, #14838), so they are not used.
 - `Init` and `Std` as they came with Lean: the first kernel loads them without checking them again. The second kernel checks
   the part that a proof uses. The same goes for the libraries under `imports`.
-- `Shim.lean` and `Gate.lean` of Mantis, about 600 lines, which are the judge, and the program around them. They are in every
+- `Shim.lean` and `Gate.lean` of Mantis, about 670 lines, which are the judge, and the program around them. They are in every
   bundle.
 - That the specification says what is meant.
 - That the sandbox held while the candidate was compiled. On macOS this is tested. The way through bubblewrap on Linux is

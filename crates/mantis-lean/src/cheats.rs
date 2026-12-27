@@ -402,7 +402,11 @@ fn time_memory_and_depth() {
     is_rejected(&v, "longer than");
     assert!(start.elapsed() < Duration::from_secs(90));
     let big = "import Spec\nimport Lean\nrun_cmd do\n  let mut a := #[0]\n  while true do a := a ++ a\ntheorem Solution.boom : False := by trivial";
-    refused(FALSE, big);
+    // Far less than this machine has, but more than Lean needs to read its own library.
+    let dir = tempfile::tempdir().unwrap();
+    let l = Limits { memory_mb: 2500, ..limits(&dir) };
+    let v = tools().check_with(&task(FALSE), &files(&[("Solution.lean", big)]), None, &l, false).unwrap();
+    is_rejected(&v, "memory");
     let deep =
         format!("import Spec\ntheorem Solution.boom : False := {}trivial{}", "(".repeat(50_000), ")".repeat(50_000));
     refused(FALSE, &deep);

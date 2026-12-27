@@ -56,7 +56,7 @@ checks the proofs about it, not the translation; `mantis recheck` makes the tran
 - An overflow is a failure in the translation, as in a build with overflow checks. In a build without them the claims hold as well,
   because they say that there is none.
 - `bv_decide` and `bv_tac` trust compiled code and are refused.
-- A check takes about 10 seconds and 2 GB of memory, most of it for loading the library.
+- A check takes 10 to 20 seconds and up to 4 GB of memory, most of it for loading the library.
 
 ## Versions that belong together
 
