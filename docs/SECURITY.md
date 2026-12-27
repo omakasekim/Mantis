@@ -19,7 +19,8 @@ a hole and never counts.
 proof. If the checker itself fails, Mantis says that it cannot answer, which is another result than "not proved".
 
 **Hold up the computer.** An agent command has a time and an output limit, a checker also a memory limit. Both are ended
-together with the programs they have started. A run has limits for attempts, repeats and tokens.
+together with the programs they have started, also when Mantis itself is killed; only z3 may then go on until its time is up,
+two minutes if you have not set another. A run has limits for attempts, repeats and tokens.
 
 **Reach out of a check.** What an agent writes can be code that runs while it is checked (tactics in Lean, macros). Checkers
 run without network, without your environment, and with write access to a temporary folder only: `sandbox-exec` on macOS,

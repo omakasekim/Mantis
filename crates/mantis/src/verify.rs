@@ -27,11 +27,9 @@ pub fn check(backend: &dyn Backend, pinned: &Pinned, candidate: &Candidate, room
     audit(pinned, verdict)
 }
 
-pub fn folder() -> Result<tempfile::TempDir, Failure> {
-    tempfile::Builder::new()
-        .prefix("mantis-")
-        .tempdir()
-        .map_err(|e| Failure(format!("cannot make a folder for the check: {e}")))
+/// A folder for temporary files. What a killed Mantis has left there goes with the next one.
+pub fn folder() -> Result<mantis_run::Folder, Failure> {
+    mantis_run::Folder::new("mantis-").map_err(|e| Failure(format!("cannot make a folder for the check: {e}")))
 }
 
 /// A backend that breaks down says nothing about the candidate, however it breaks down.

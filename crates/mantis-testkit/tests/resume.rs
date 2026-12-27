@@ -97,11 +97,16 @@ fn an_agent_left_behind_is_ended_and_an_interrupted_run_goes_on() {
     while running(own) == 0 {
         std::thread::sleep(Duration::from_millis(20));
     }
-    // Until its number is in the transcript.
-    std::thread::sleep(Duration::from_millis(500));
     c.kill().unwrap();
     c.wait().unwrap();
-    assert!(running(own) > 0);
+    // Nobody waits for its answer any more.
+    for _ in 0..100 {
+        if running(own) == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(running(own), 0);
     p.run(&["prove"]).is(2).says("is not finished");
 
     // Another one, that is asked to stop, and ends its agent itself.

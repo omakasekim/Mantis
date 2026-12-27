@@ -29,9 +29,9 @@ The prompt comes
 - in a file, with its path in the place of `{file}`.
 
 The answer is what the command writes to standard output, with exit status 0. Each call is a new process in an empty
-temporary folder, in which it may write. It has the environment of Mantis without the variables that begin with `MANTIS_`,
-and two more: `MANTIS_AGENT=1` and `MANTIS_PROJECT`, the path of the project. With `MANTIS_AGENT` set, Mantis refuses to
-approve anything.
+temporary folder, in which it may write, and it ends when Mantis ends, however that happens. It has the environment of
+Mantis without the variables that begin with `MANTIS_`, and two more: `MANTIS_AGENT=1` and `MANTIS_PROJECT`, the path of
+the project. With `MANTIS_AGENT` set, Mantis refuses to approve anything.
 
 Several `[[agent]]` blocks, or `branches`, make several branches. They work side by side and independently, and the first
 proof ends the run.

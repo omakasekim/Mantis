@@ -50,7 +50,10 @@ pub fn run(job: Job, stop: &AtomicBool, started: impl FnOnce(u32)) -> Result<End
     }
     cmd.envs(job.env);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    // Nobody waits for an answer when Mantis is gone, and it would still be paid for.
+    let guard = mantis_run::Guard::start();
+    let group = guard.as_ref().and_then(|g| i32::try_from(g.group()).ok());
+    std::os::unix::process::CommandExt::process_group(&mut cmd, group.unwrap_or(0));
     let mut child = cmd.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => format!("the program {:?} is not there", job.argv[0]),
         std::io::ErrorKind::ArgumentListTooLong => "the command line is too long for this system: give the prompt on \
@@ -89,8 +92,8 @@ pub fn run(job: Job, stop: &AtomicBool, started: impl FnOnce(u32)) -> Result<End
     if how.is_some() {
         kill_tree(child.id());
     }
-    if let Some(p) = pid(child.id()) {
-        let _ = kill_process_group(p, Signal::KILL);
+    if let Some(g) = group.and_then(Pid::from_raw).or_else(|| pid(child.id())) {
+        let _ = kill_process_group(g, Signal::KILL);
     }
     let status = child.wait().map_err(|e| format!("cannot wait for {:?}: {e}", job.argv[0]))?;
     // Somebody who left the group may still hold the pipe.

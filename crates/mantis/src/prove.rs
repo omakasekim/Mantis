@@ -887,12 +887,13 @@ mod tests {
 
     #[test]
     fn what_is_open_is_named_once() {
-        let name = "mul(uint256): it reverts only when a * b >= 2 ** 256".to_string();
-        let said = first_words(&format!("not shown: {name}\n  the way there: mul > fail\n"), &[name.clone()]);
+        let name = "mul(uint256): it reverts only when a * b >= 2 ** 256";
+        let failed = [name.to_string()];
+        let said = first_words(&format!("not shown: {name}\n  the way there: mul > fail\n"), &failed);
         assert_eq!(said, "the way there: mul > fail");
         // Nothing but the name, another text, no name at all: then it stays as it is.
-        assert_eq!(first_words(&format!("not shown: {name}"), &[name.clone()]), format!("not shown: {name}"));
-        assert_eq!(first_words("error: timeout", &[name]), "error: timeout");
+        assert_eq!(first_words(&format!("not shown: {name}"), &failed), format!("not shown: {name}"));
+        assert_eq!(first_words("error: timeout", &failed), "error: timeout");
         assert_eq!(first_words("error: timeout", &[]), "error: timeout");
         assert_eq!(first_words(&"x".repeat(500), &[]).chars().count(), 200);
     }

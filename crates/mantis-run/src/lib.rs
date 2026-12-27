@@ -231,15 +231,12 @@ fn command(job: &Job) -> Result<Command, String> {
 /// and Lean can go on for ever.
 ///
 /// The guard is `xargs`: it waits for the end of its input, which comes when this process ends, however it ends, and
-/// then starts `kill` for its own process group. The job runs in that group.
-struct Guard(Child);
+/// then starts `kill` for its own process group. The job runs in that group. Dropped, it ends the group as well.
+pub struct Guard(Child);
 
 impl Guard {
-    fn start() -> Option<Guard> {
-        // Bubblewrap does it by itself, with `--die-with-parent`.
-        if *containment() == Containment::Bubblewrap {
-            return None;
-        }
+    /// Nothing where the system has no `xargs`.
+    pub fn start() -> Option<Guard> {
         let mut c = Command::new("/usr/bin/xargs");
         c.args(["/bin/kill", "-KILL", "--"]).env_clear().current_dir("/");
         c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -249,6 +246,11 @@ impl Guard {
         let group = guard.0.id();
         writeln!(guard.0.stdin.as_mut()?, "-{group}").ok()?;
         Some(guard)
+    }
+
+    /// The process group in which a job has to be started.
+    pub fn group(&self) -> u32 {
+        self.0.id()
     }
 }
 
@@ -275,15 +277,16 @@ pub fn run(job: &Job) -> Result<Done, String> {
     let mut c = command(&job)?;
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // It lives until the end of this function, and with it the number of the group belongs to nobody else.
-    let guard = Guard::start();
+    // Bubblewrap needs none, it has `--die-with-parent`.
+    let guard = if *containment() == Containment::Bubblewrap { None } else { Guard::start() };
     #[cfg(unix)]
     {
-        let leader = guard.as_ref().and_then(|g| i32::try_from(g.0.id()).ok()).unwrap_or(0);
+        let leader = guard.as_ref().and_then(|g| i32::try_from(g.group()).ok()).unwrap_or(0);
         std::os::unix::process::CommandExt::process_group(&mut c, leader);
     }
     let start = Instant::now();
     let mut child = c.spawn().map_err(|e| format!("{} did not start: {e}", job.program.display()))?;
-    let group = guard.as_ref().map_or(child.id(), |g| g.0.id());
+    let group = guard.as_ref().map_or(child.id(), Guard::group);
 
     let input = job.stdin.clone();
     let mut to = child.stdin.take();
