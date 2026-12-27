@@ -76,14 +76,16 @@ axioms = []
 
 [limits]
 check_time = "120s"     # for one question to a solver, or one run of a checker
-check_memory_mb = 4096
+check_memory_mb = {}
 checks = 1              # at the same time
 retries = 12            # failures of one obligation in a branch
 attempts = 40           # answers of one branch
 tokens = 1000000        # of the whole run, about 4 bytes each
 "#,
         quoted(name),
-        quoted(backend)
+        quoted(backend),
+        // It loads Mathlib.
+        if backend == "aeneas" { 8192 } else { 4096 }
     )
 }
 

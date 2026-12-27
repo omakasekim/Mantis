@@ -86,6 +86,11 @@ fn verus() {
 }
 
 #[test]
+fn aeneas() {
+    all_of("aeneas");
+}
+
+#[test]
 fn lean() {
     all_of("lean");
 }

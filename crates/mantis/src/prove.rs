@@ -241,7 +241,7 @@ impl State {
             return Some((Why::AgentFailed, format!("its command failed {AGENT_FAILS} times in a row")));
         }
         if b.attempts >= l.attempts {
-            return Some((Why::Attempts, format!("it had {} attempts", b.attempts)));
+            return Some((Why::Attempts, format!("it had {}", verify::plural(b.attempts as usize, "attempt"))));
         }
         None
     }

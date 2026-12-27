@@ -38,7 +38,8 @@ specification and ends with 3, because a perfect proof of the wrong claim is the
 - **The specification.** Mantis proves what it says. Whether that is what you want, only you can judge. `mantis spec check`
   finds contradictions and some empty claims, not all.
 - **The trusted parts.** A bug in a kernel, a solver, the compiler or Mantis can make a wrong proof look right. Each result
-  lists what it trusts, with version and hash. The documents of the backends say what is checked twice.
+  lists what it trusts, with version and hash. [lean.md](lean.md), [verus.md](verus.md) and
+  [aeneas.md](aeneas.md) say what is checked twice.
 - **Agents are not in a prison.** An agent runs as you, with your files, your network and your keys, as it does without
   Mantis. `protect` only keeps the project read-only for it. A command that brings itself into the background as a new
   session can outlive its time limit. If you do not trust an agent with your account, run Mantis in a container or as another

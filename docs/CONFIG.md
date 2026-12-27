@@ -61,6 +61,7 @@ fit an open goal. They help an agent and prove nothing: a candidate that uses on
 | `MANTIS_Z3` | The program z3 (default: the first in `PATH`) |
 | `MANTIS_VERUS` | The folder of an unpacked release of Verus (default: that of `verus` in `PATH`) |
 | `MANTIS_VERUS_RUST` | The folder of the Rust toolchain that Verus needs (default: from rustup) |
+| `MANTIS_AENEAS`, `_RUST`, `_LEAN`, `_MATHLIB` | Four folders, see [aeneas.md](aeneas.md) |
 | `NO_COLOR` | No colours |
 
 ## Exit status

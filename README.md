@@ -24,9 +24,11 @@ macOS and Linux. No account, no telemetry; nothing goes over the network but wha
 | --- | --- | --- | --- |
 | `evm` | Functions of a contract with pre- and postconditions, events, reverts, invariants, sums over mappings | EVM bytecode: written as assembly with loop invariants, or bytecode that is already deployed | z3; a counterexample is run in revm before you see it |
 | `verus` | A Rust trait with `requires` and `ensures` | Rust code that implements it: no overflow, no panic, every loop ends | Verus and z3 |
+| `aeneas` | Lean theorems about Rust functions | Plain Rust without annotations, translated to Lean, with the proofs beside it | Lean's kernel, and con-ron as a second one |
 | `lean` | Types and theorems in Lean 4 | Lean definitions with their proofs | Lean's kernel in a fresh process, and nanoda as a second one if it is there |
 
-`mantis spec guide evm`, `verus` or `lean` explains how a specification is written.
+`mantis spec guide evm` (or another backend) explains how a specification is written. More about each: [Lean](docs/lean.md),
+[Verus](docs/verus.md), [Aeneas](docs/aeneas.md).
 
 ## Install
 
@@ -47,7 +49,7 @@ scripts/install.sh
 
 A checker you need as well: **z3** 4.8 or newer for `evm` (`brew install z3`), a release of
 [**Verus**](https://github.com/verus-lang/verus/releases) for `verus`, or **Lean** 4.33.1 or newer for `lean` (from
-[elan](https://github.com/leanprover/elan)). `mantis doctor` says what is there and how to get the rest:
+[elan](https://github.com/leanprover/elan)). `aeneas` needs [more](docs/aeneas.md). `mantis doctor` says what is there and how to get the rest:
 
 ```
 $ mantis doctor

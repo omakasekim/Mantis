@@ -4,7 +4,7 @@
 | --- | --- |
 | `mantis-core` | The contract: task, candidate, verdict, and the trait `Backend` |
 | `mantis-run` | Starts checkers with limits, in a sandbox |
-| `mantis-lean`, `mantis-evm`, `mantis-verus` | One backend each |
+| `mantis-lean`, `mantis-evm`, `mantis-verus`, `mantis-aeneas` | One backend each |
 | `mantis-lemmas` | The store for lemmas from earlier proofs (SQLite with full-text search) |
 | `mantis` | Commands, search, transcript, reports, bundles, MCP server |
 | `mantis-testkit` | A very small backend and agents that misbehave, for the tests. Not shipped |

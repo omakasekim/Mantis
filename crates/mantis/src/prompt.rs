@@ -144,7 +144,9 @@ pub fn prove(backend: &dyn Backend, task: &Task, s: &Situation, format: Format, 
     let brief = backend.brief(task);
     let mut head = String::from(
         "You write code together with what proves it. A checker decides, not you and not a person: only what it accepts \
-         counts.\nThe specification is fixed. Do not weaken it, do not add axioms or assumptions, and do not look for a way \
+         counts.\nEverything you need is in this text, and your folder is empty. Do not run commands and do not write files: nobody \
+         looks at them, and only what you print is read. There is no second question; print the whole answer now.\nThe \
+         specification is fixed. Do not weaken it, do not add axioms or assumptions, and do not look for a way \
          around the checker: that ends the work and calls a person.\n\n# The task\n\n",
     );
     head.push_str(brief.trim());
@@ -236,7 +238,8 @@ pub fn wrap(format: Format, kind: &'static str, task: &Task, branch: usize, atte
 /// For an agent that drafts a specification from a description in plain words.
 pub fn draft(backend: &dyn Backend, name: &str, wish: &str, sources: &Files, last: Option<(&Files, &str)>) -> String {
     let mut s = format!(
-        "You draft a formal specification. A person will read it, change it and approve it, and from then on code is \
+        "You draft a formal specification. Everything you need is in this text. Do not run commands and do not write files: only \
+         what you print is read. A person will read it, change it and approve it, and from then on code is \
          proved against it. So it must be short enough to read, say what is wanted and not how it is done, and also what must \
          never happen: no overflow that goes unnoticed, nothing created or lost, nobody who may do what they should not, no \
          input without a defined result. Do not leave out what is hard to prove. Where the wish is unclear, choose the \

@@ -7,7 +7,8 @@ All notable changes to Mantis. 0.X.0 brings features, 0.0.X fixes.
 First version.
 
 - Specifications that a person approves and nothing else can change, checked candidates, counterexamples.
-- Backends: EVM bytecode with z3 (`evm`), Rust with Verus (`verus`), and Lean 4 (`lean`).
+- Backends: EVM bytecode with z3 (`evm`), Rust with Verus (`verus`), Lean 4 (`lean`), and Rust through Aeneas
+  into Lean (`aeneas`).
 - `mantis prove`: agents that work side by side, with limits, a complete transcript, and runs that go on after a crash.
 - `mantis bundle` and `mantis recheck`: proofs that somebody else can check without trusting whoever made them.
 - An MCP server for agents, a store for lemmas, reports in Markdown, JSON and HTML.
