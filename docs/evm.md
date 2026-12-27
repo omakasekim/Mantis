@@ -67,6 +67,11 @@ definition could contradict itself.
 **Numbers.** In the specification they are whole numbers. Every sum and product is computed in as many bits as it
 needs, so nothing is lost; to put a number into a word, `wrap` has to be written, or the number has to fit by its type.
 
+**Names.** A statement that is true of any code and looks like a promise is worse than none. With a result called like a
+variable of the contract, `ensures total == old(total)` would be one, and so would `old(balances)[to]` if it meant the
+element afterwards. So a name has one meaning, `old` is of one value, `uint256(x)` of a number that could be negative is
+an error, and so is a signature in `selector("...")` that is not written as it is hashed.
+
 **Products.** z3 is slow at multiplying unknown words. It is asked first with products and quotients as unknowns, of
 which some true facts are known, and exactly after that. The facts are checked for all five-bit words in the tests.
 
@@ -113,7 +118,7 @@ sentence about it.
 
 Each proof lists those that apply to it.
 
-1. **Hashes.** Two axioms, named in the proof if a hash occurs. `keccak256.collision_free`: no two different inputs
+1. **Hashes.** Two axioms, named in the proof if it rests on them. `keccak256.collision_free`: no two different inputs
    that a run or the specification hashes have the same hash. `keccak256.far_apart`: these hashes are at least 2^64
    away from each other and from both ends of the 2^256 slots, so that a list or struct at one does not reach another.
    Neither is a theorem; without the first no contract with a mapping could be trusted. Hashes of known input are

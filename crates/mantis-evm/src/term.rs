@@ -121,6 +121,8 @@ pub struct Arena {
     known: RefCell<HashMap<T, BTreeMap<u64, u8>>>,
     /// Slots taken to be different while a case is looked at in which they are.
     apart: RefCell<std::collections::HashSet<(T, T)>>,
+    /// Whether something was simplified because hashes are taken to be different, and so without the solver.
+    trusts_hashes: Cell<bool>,
     exhausted: Cell<bool>,
 }
 
@@ -235,6 +237,7 @@ impl Arena {
             hashes: RefCell::default(),
             known: RefCell::default(),
             apart: RefCell::default(),
+            trusts_hashes: Cell::new(false),
             exhausted: Cell::new(false),
         }
     }
@@ -242,6 +245,12 @@ impl Arena {
     /// Whether the program has made terms beyond what is followed. What was built since is still correct.
     pub fn exhausted(&self) -> bool {
         self.exhausted.get()
+    }
+
+    /// Whether a term is as simple as it is only by what is assumed about keccak256. What is proved with it rests on
+    /// that, although no question to the solver has a hash in it.
+    pub fn trusts_hashes(&self) -> bool {
+        self.trusts_hashes.get()
     }
 
     pub fn len(&self) -> usize {
@@ -1215,7 +1224,7 @@ impl Arena {
         if self.apart.borrow().contains(&(a, b)) {
             return true;
         }
-        match (&*self.node(a), &*self.node(b)) {
+        let differ = match (&*self.node(a), &*self.node(b)) {
             (Node::Keccak(p), Node::Keccak(q)) => {
                 let len = |v: &[T]| v.iter().map(|t| self.width(*t)).sum::<u32>();
                 len(p) != len(q)
@@ -1224,7 +1233,11 @@ impl Arena {
             }
             (Node::Keccak(_), Node::Const(v, _)) | (Node::Const(v, _), Node::Keccak(_)) => v.bits() <= 64,
             _ => false,
+        };
+        if differ {
+            self.trusts_hashes.set(true);
         }
+        differ
     }
 
     /// What `f` makes of terms in the case that these pairs of slots are different.
@@ -1289,7 +1302,10 @@ impl Arena {
         self.mk(Node::App(f, args.to_vec(), w))
     }
 
+    /// Whether the slot is that of a key in the mapping at `base`, of a key with so many bits.
     pub fn member(&self, slot: T, base: T, key: u32) -> T {
+        // To say no, or for which key, one has to believe that there is no second input with this hash.
+        self.trusts_hashes.set(true);
         if let Node::Keccak(p) = &*self.node(slot) {
             let [k, b] = p[..] else { return self.bool(false) };
             if self.width(b) != 256 {

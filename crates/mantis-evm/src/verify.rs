@@ -38,6 +38,7 @@ pub struct Report {
     pub refused: Vec<String>,
     /// Whether some run is known to end, so that the claim is not about nothing.
     pub some_run: bool,
+    /// Whether anything in it rests on what is assumed about keccak256.
     pub uses_hashes: bool,
 }
 
@@ -158,8 +159,9 @@ fn check_part(part: &Part, program: &Program, solver: &Solver) -> Result<Report,
     let mut found = None;
     let answers = decide(part, &exec, &goals, program, solver, &mut found)?;
     report.branches = std::mem::take(&mut exec.pruned);
+    let asked = report.branches.iter().map(|b| &b.1).chain(answers.iter().flat_map(|r| &r.scripts));
+    report.uses_hashes = a.trusts_hashes() || asked.into_iter().any(|s| s.contains("keccak_"));
     for (g, r) in goals.iter().zip(answers) {
-        report.uses_hashes |= r.scripts.iter().any(|s| s.contains("keccak_"));
         report.items.push(Item {
             obligation: Obligation {
                 name: format!("{}: {}", title(block), g.name),
@@ -758,7 +760,7 @@ fn inside(part: &Part, program: &Program, p: &Path, m: &Model) -> Vec<(String, S
         cx.now = p.look();
         cx.entry = Some(p.look());
         for n in &cut.lets {
-            let Ok(v) = cx.value(&n.what.1) else { continue };
+            let Ok(v) = cx.one_value(&n.what.1, "@let") else { continue };
             cx.names.push((n.what.0.clone(), v.clone()));
             if let V::Num(x) = v
                 && let Ok(x) = e.bv(x.t)

@@ -17,7 +17,7 @@ use crate::facts::{Bounded, Facts};
 use crate::lang::{Diag, Fork};
 use crate::op;
 use crate::smt::{Answer, Mode, Script, Solver, script};
-use crate::spec::{Cx, Log, Look, N, Spec, State, V, less, same};
+use crate::spec::{Cx, Log, Look, N, Spec, State, less, same};
 use crate::term::{Arena, Bin, Fun, Node, Sort, T, pow2};
 
 /// To touch memory beyond this costs more gas than a counter of 64 bits can hold.
@@ -298,7 +298,7 @@ impl<'s, 'a> Exec<'s, 'a> {
         cx.now = look;
         cx.entry = Some(entry.clone());
         for n in self.program.cuts[&pc].lets.iter().filter(|n| self.mine(n)) {
-            let v: V = cx.value(&n.what.1)?;
+            let v = cx.one_value(&n.what.1, "@let")?;
             cx.names.push((n.what.0.clone(), v));
         }
         Ok(cx)

@@ -4,7 +4,7 @@
 //! result can need, so nothing ever wraps around unless the specification says `wrap`.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use num_bigint::BigUint;
@@ -217,6 +217,68 @@ pub fn signature(name: &str, params: &[Param]) -> String {
     format!("{name}({})", params.iter().map(|p| p.ty.to_string()).collect::<Vec<_>>().join(","))
 }
 
+/// Whether a signature is written the way it is hashed. With a space in it, or `uint` for `uint256`, it would be that
+/// of a function nobody has, and a statement about its calls would be about nothing.
+fn canonical(sig: &str) -> Result<(), String> {
+    let Some((name, types)) = sig.split_once('(') else { return Err("there are no parentheses".into()) };
+    let word = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+    if name.is_empty() || !word(name) || name.starts_with(|c: char| c.is_ascii_digit()) {
+        return Err(format!("{name:?} is not a name"));
+    }
+    // Types come between parentheses and commas; behind one there can be sizes of lists.
+    let mut depth = 1;
+    let (mut rest, mut before) = (types, '(');
+    while depth > 0 {
+        let n = rest.find([',', '(', ')']).ok_or("a parenthesis is not closed")?;
+        let (ty, c) = (&rest[..n], rest[n..].chars().next().unwrap_or(')'));
+        rest = &rest[n + 1..];
+        let (base, list) = ty.find('[').map_or((ty, ""), |i| ty.split_at(i));
+        let sizes = list.split_inclusive(']').all(|x| {
+            x.strip_prefix('[').and_then(|x| x.strip_suffix(']')).is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
+        });
+        let known = match (before, c) {
+            // A tuple begins here, or has ended just before.
+            (_, '(') => ty.is_empty() && before != ')',
+            (')', _) => base.is_empty(),
+            ('(', ')') if ty.is_empty() && rest.len() + 1 == types.len() => true,
+            _ => abi_type(base),
+        };
+        if !known || !sizes {
+            return Err(match base {
+                "uint" | "int" => format!("`{base}` is written `{base}256` there"),
+                "" => "a type is missing".into(),
+                _ => format!("{ty:?} is not a type there"),
+            });
+        }
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        before = c;
+    }
+    if rest.is_empty() { Ok(()) } else { Err(format!("nothing can follow, but there is {rest:?}")) }
+}
+
+fn abi_type(w: &str) -> bool {
+    let size = |s: &str, by: u32, most: u32| {
+        s.starts_with(|c: char| ('1'..='9').contains(&c)) && s.parse::<u32>().is_ok_and(|n| n <= most && n % by == 0)
+    };
+    matches!(w, "address" | "bool" | "string" | "bytes" | "function")
+        || w.strip_prefix("uint").or(w.strip_prefix("int")).is_some_and(|n| size(n, 8, 256))
+        || w.strip_prefix("bytes").is_some_and(|n| size(n, 1, 32))
+}
+
+/// The number that `selector("...")` or `topic("...")` stands for.
+pub fn of_signature(f: &str, sig: &str, pos: Pos) -> R<BigUint> {
+    canonical(sig).map_err(|why| {
+        Diag::new(pos, format!("{sig:?} is not a signature as it is hashed: {why}"))
+            .help("the name, and in parentheses the types with commas between them: \"transfer(address,uint256)\"")
+    })?;
+    let h = keccak(sig.as_bytes());
+    Ok(if f == "selector" { h >> 224u32 } else { h })
+}
+
 pub fn selector(sig: &str) -> u32 {
     let h = keccak(sig.as_bytes()) >> 224u32;
     h.iter_u32_digits().next().unwrap_or(0)
@@ -263,24 +325,8 @@ impl<'a> Spec<'a> {
     pub fn translate_defines(&mut self) -> R<()> {
         let file = self.file;
         let by_name: BTreeMap<&str, &Define> = file.defines.iter().map(|d| (d.name.as_str(), d)).collect();
-        let uses: BTreeMap<&str, Vec<String>> =
-            file.defines.iter().map(|d| (d.name.as_str(), called(&d.body))).collect();
-        let reaches = |from: &str, to: &str| {
-            let (mut seen, mut todo) = (std::collections::BTreeSet::new(), vec![from.to_string()]);
-            while let Some(n) = todo.pop() {
-                for u in uses.get(n.as_str()).into_iter().flatten() {
-                    if u == to {
-                        return true;
-                    }
-                    if by_name.contains_key(u.as_str()) && seen.insert(u.clone()) {
-                        todo.push(u.clone());
-                    }
-                }
-            }
-            false
-        };
         let a = self.a;
-        for d in file.defines.iter().filter(|d| reaches(&d.name, &d.name)) {
+        for d in file.defines.iter().filter(|d| mentions(file, &d.body, &[d.name.as_str()])) {
             let Some(returns) = d.returns.clone() else {
                 return Err(Diag::new(d.pos, format!("`{}` is recursive, so it needs a type", d.name))
                     .help("write `define f(uint256 n) returns uint256 decreases n = ...`"));
@@ -456,6 +502,20 @@ impl<'a> Spec<'a> {
         let mut out = vec![];
         for e in &self.file.invariants {
             let t = cx.truth(e)?;
+            for x in if before { self.inside_definitions(t) } else { vec![] } {
+                // Neither the check below nor what happens between two calls would reach it there.
+                let named = self.env.named().into_iter().find(|n| n.1 == x).map(|n| n.0);
+                let what = match &*a.node(x) {
+                    Node::App(Fun::Balance, ..) => "a balance".to_string(),
+                    _ if x == self.env.calldata => "calldata".to_string(),
+                    _ => match named {
+                        Some(n) if n != "self" => format!("`{n}`"),
+                        _ => continue,
+                    },
+                };
+                return Err(Diag::new(e.pos, format!("a definition that calls itself looks at {what} here"))
+                    .help("in an invariant it may know only what it is given: hand the value to it as a parameter"));
+            }
             for x in if before { a.reachable(&[t]) } else { vec![] } {
                 let named = self.env.named().into_iter().find(|n| n.1 == x).map(|n| n.0);
                 let no = |what: String, help: &str| {
@@ -488,6 +548,24 @@ impl<'a> Spec<'a> {
         Ok(out)
     }
 
+    /// What the recursive definitions look at that `t` depends on. The term itself has only their names.
+    fn inside_definitions(&self, t: T) -> Vec<T> {
+        let a = self.a;
+        let (mut out, mut seen, mut todo) = (vec![], BTreeSet::new(), vec![t]);
+        while let Some(t) = todo.pop() {
+            for x in a.reachable(&[t]) {
+                if let Node::App(Fun::Def(i), ..) = &*a.node(x)
+                    && seen.insert(*i)
+                {
+                    let body = self.defs[*i as usize].body;
+                    out.extend(a.reachable(&[body]));
+                    todo.push(body);
+                }
+            }
+        }
+        out
+    }
+
     pub fn own_balance(&self) -> T {
         self.a.app(Fun::Balance, &[self.env.this], 256)
     }
@@ -515,35 +593,33 @@ impl<'a> Spec<'a> {
     }
 }
 
-/// Names of functions called anywhere in the expression.
-fn called(e: &Expr) -> Vec<String> {
+/// Every name that is used anywhere in the expression.
+fn called(e: &Expr) -> Vec<&str> {
     let mut out = vec![];
     let mut todo = vec![e];
     while let Some(e) = todo.pop() {
-        match &e.kind {
-            Kind::Num(_) | Kind::Str(_) | Kind::Bool(_) => {}
-            Kind::Name(n) => out.push(n.clone()),
-            Kind::Index(a, b) | Kind::Bin(_, a, b) => todo.extend([&**a, &**b]),
-            Kind::Field(a, _, v) => {
-                todo.push(a);
-                todo.extend(v);
-            }
-            Kind::Call(n, v) => {
-                out.push(n.clone());
-                todo.extend(v);
-            }
-            Kind::Not(a) | Kind::Neg(a) | Kind::BitNot(a) | Kind::Old(a) | Kind::Entry(a) => todo.push(a),
-            Kind::If(a, b, c) => todo.extend([&**a, &**b, &**c]),
-            Kind::Sum(_, a, b, c) => todo.extend([&**a, &**b, &**c]),
-            Kind::Quant(_, _, _, r, b) => {
-                todo.push(b);
-                if let Some((x, y)) = r {
-                    todo.extend([&**x, &**y]);
-                }
-            }
+        if let Kind::Name(n) | Kind::Call(n, _) = &e.kind {
+            out.push(n.as_str());
         }
+        todo.extend(e.parts());
     }
     out
+}
+
+/// Whether the expression, or a definition it uses, has one of these names in it.
+pub fn mentions(file: &File, e: &Expr, names: &[&str]) -> bool {
+    let (mut seen, mut todo) = (BTreeSet::new(), called(e));
+    while let Some(n) = todo.pop() {
+        if names.contains(&n) {
+            return true;
+        }
+        if let Some(d) = file.defines.iter().find(|d| d.name == n)
+            && seen.insert(n)
+        {
+            todo.extend(called(&d.body));
+        }
+    }
+    false
 }
 
 // Numbers.
@@ -708,6 +784,21 @@ impl<'s, 'a> Cx<'s, 'a> {
         Ok(self.load(v))
     }
 
+    /// A value to be kept, or taken from another moment. A whole mapping is none: it would be looked up later, when
+    /// one of its elements is, and then give what is there at that time.
+    pub fn one_value(&self, e: &Expr, word: &str) -> R<V> {
+        match self.value(e)? {
+            V::Place(p) => {
+                let d = Diag::new(e.pos, format!("`{word}` is about one value, and this is a whole {}", p.ty));
+                Err(d.help(match word {
+                    "let" | "@let" => format!("name the element here: `{word} x = m[k]`"),
+                    _ => format!("name the element here: `{word}(m[k])` and not `{word}(m)[k]`"),
+                }))
+            }
+            v => Ok(v),
+        }
+    }
+
     /// Something in storage: a variable, an element, or a whole mapping.
     pub fn place(&self, e: &Expr) -> R<Place> {
         match self.raw(e)? {
@@ -760,7 +851,7 @@ impl<'s, 'a> Cx<'s, 'a> {
             }
             Kind::Old(x) => {
                 self.state_allowed(pos, "the state")?;
-                self.before().value(x)
+                self.before().one_value(x, "old")
             }
             Kind::Entry(x) => {
                 let Some(look) = &self.entry else {
@@ -769,7 +860,7 @@ impl<'s, 'a> Cx<'s, 'a> {
                 };
                 let mut c = self.clone();
                 c.now = look.clone();
-                c.value(x)
+                c.one_value(x, "entry")
             }
             Kind::If(c, x, y) => {
                 let c = self.truth(c)?;
@@ -1026,10 +1117,12 @@ impl<'s, 'a> Cx<'s, 'a> {
                     return fail(y.pos, "the exponent must be a number that is known");
                 };
                 if let Some(c) = a.as_const(p.t).filter(|_| !p.signed) {
-                    if k * c.bits().max(1) > u64::from(MAX_WIDTH) {
+                    let Some(k) =
+                        u32::try_from(k).ok().filter(|k| u64::from(*k) * c.bits().max(1) <= u64::from(MAX_WIDTH))
+                    else {
                         return fail(pos, "this number is too large");
-                    }
-                    let v = c.pow(k as u32);
+                    };
+                    let v = c.pow(k);
                     let w = (v.bits() as u32).max(1);
                     return Ok(V::Num(N { t: a.big(v, w), signed: false }));
                 }
@@ -1152,9 +1245,7 @@ impl<'s, 'a> Cx<'s, 'a> {
         match (self.raw(x)?, f) {
             (V::List(len, ..), "length") => num(len),
             (V::List(_, first, Ty::Bytes), "byte") => num(self.spec.env.read(a, a.add(first, one()?), 1)),
-            (V::Place(p), "length") if matches!(p.ty, Ty::Array(_)) => {
-                Ok(self.load(V::Place(Place { ty: Ty::Uint(256), ..p })))
-            }
+            (V::Place(p), "length") if matches!(p.ty, Ty::Array(_)) => Ok(V::Place(Place { ty: Ty::Uint(256), ..p })),
             (v, _) => fail(pos, format!("{} has no `{f}`", kind_name(&v))),
         }
     }
@@ -1173,10 +1264,16 @@ impl<'s, 'a> Cx<'s, 'a> {
                 let v = if p.ty.bits().is_some() {
                     self.typed(self.pack(v, &p.ty, e.pos)?, &p.ty)
                 } else {
-                    match &v {
-                        V::Place(q) if q.ty == p.ty => v,
-                        _ => return fail(e.pos, format!("expected {}, found {}", p.ty, kind_name(&v))),
+                    let same = match &v {
+                        V::Place(q) => q.ty == p.ty,
+                        V::List(_, _, Ty::Bytes) => p.ty == Ty::Bytes,
+                        V::List(_, _, t) => p.ty == Ty::Array(Box::new(t.clone())),
+                        _ => false,
+                    };
+                    if !same {
+                        return fail(e.pos, format!("expected {}, found {}", p.ty, kind_name(&v)));
                     }
+                    v
                 };
                 names.push((p.name.clone(), v));
             }
@@ -1220,7 +1317,11 @@ impl<'s, 'a> Cx<'s, 'a> {
             }
             "signed" | "int256" => {
                 need(1)?;
-                let t = self.index(&args[0])?;
+                let n = self.num(&args[0])?;
+                if n.signed && a.width(n.t) <= 256 {
+                    return Ok(V::Num(n));
+                }
+                let t = self.pack(V::Num(n), &Ty::Uint(256), args[0].pos)?;
                 Ok(V::Num(tidy(a, N { t, signed: true })))
             }
             "hash" => {
@@ -1247,11 +1348,8 @@ impl<'s, 'a> Cx<'s, 'a> {
                 let Kind::Str(s) = &args[0].kind else {
                     return fail(args[0].pos, format!("`{f}` needs a signature: {f}(\"transfer(address,uint256)\")"));
                 };
-                if f == "selector" {
-                    num(a.num(u64::from(selector(s)), 32))
-                } else {
-                    Ok(V::Word(a.big(keccak(s.as_bytes()), 256)))
-                }
+                let v = of_signature(f, s, args[0].pos)?;
+                if f == "selector" { num(a.big(v, 32)) } else { Ok(V::Word(a.big(v, 256))) }
             }
             "balance" => {
                 need(1)?;
@@ -1273,7 +1371,7 @@ impl<'s, 'a> Cx<'s, 'a> {
                 need(1)?;
                 let v = self.value(&args[0])?;
                 let t = match &v {
-                    V::Num(n) if f == "uint256" => return Ok(V::Num(*n)),
+                    // Whoever knows Solidity would read `uint256(x)` of a negative number as a large one.
                     V::Num(_) => self.pack(v, &Ty::Uint(256), args[0].pos)?,
                     V::Addr(t) | V::Word(t) => a.zext(*t, 256),
                     v => return fail(pos, format!("{} cannot be converted to {f}", kind_name(v))),
@@ -1289,6 +1387,9 @@ impl<'s, 'a> Cx<'s, 'a> {
                 all.extend(["min", "max", "wrap", "signed", "hash", "slot", "selector", "topic", "balance", "sum"]);
                 all.extend(["uint256", "address", "bytes32", "old", "entry"]);
                 let d = Diag::new(pos, format!("there is no function called `{f}`"));
+                if let Some(Ty::Uint(n)) = parse_plain(f) {
+                    return Err(d.help(format!("write `wrap(x, {n})` for the low {n} bits")));
+                }
                 Err(match closest(f, all) {
                     Some(k) => d.help(format!("did you mean `{k}`?")),
                     None => d.help("write `define` to make one"),
@@ -1363,4 +1464,54 @@ pub fn show_number(v: &BigUint) -> String {
         }
     }
     format!("0x{}", v.to_str_radix(16))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signatures_as_they_are_hashed() {
+        for s in [
+            "f()",
+            "transfer(address,uint256)",
+            "a_1$(uint8[],bytes32[4][],string,bytes,bool,int24,function)",
+            "swap((address,(uint256,bytes)[2],int8)[],bytes)",
+        ] {
+            assert_eq!(canonical(s), Ok(()), "{s}");
+        }
+        for (s, why) in [
+            ("transfer(address, uint256)", "is not a type"),
+            ("transfer(address,uint)", "written `uint256`"),
+            ("f(int[])", "written `int256`"),
+            ("transfer(address to)", "is not a type"),
+            ("f(IERC20)", "is not a type"),
+            ("f(uint7)", "is not a type"),
+            ("f(uint08)", "is not a type"),
+            ("f(uint+8)", "is not a type"),
+            ("f(bytes33)", "is not a type"),
+            ("f(uint256[)", "is not a type"),
+            ("f(uint256[n])", "is not a type"),
+            ("f(,)", "a type is missing"),
+            ("f(uint256,)", "a type is missing"),
+            ("f(())", "a type is missing"),
+            ("f((uint256)bool)", "is not a type"),
+            ("f(uint256", "not closed"),
+            ("f((uint256)", "not closed"),
+            ("f() ", "nothing can follow"),
+            ("f()(uint256)", "nothing can follow"),
+            (" f()", "is not a name"),
+            ("()", "is not a name"),
+            ("1f()", "is not a name"),
+            ("transfer", "no parentheses"),
+            ("", "no parentheses"),
+        ] {
+            let e = canonical(s).expect_err(s);
+            assert!(e.contains(why), "{s}: {e}");
+        }
+        assert_eq!(selector("transfer(address,uint256)"), 0xa9059cbb);
+        let pos = Pos::default();
+        assert_eq!(of_signature("selector", "transfer(address,uint256)", pos).unwrap(), 0xa9059cbb_u32.into());
+        assert!(of_signature("topic", "Transfer(address,address, uint256)", pos).is_err());
+    }
 }

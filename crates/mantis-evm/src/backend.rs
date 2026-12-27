@@ -9,8 +9,9 @@ use mantis_core::{Verdict, sha256};
 use crate::asm::{Bad, Program, assemble, attach, disassemble, parse_hex};
 use crate::facts::HASH_GAP_BITS;
 use crate::fuzz::fuzz_part;
-use crate::lang::{Block, Call, Diag, File, parse};
+use crate::lang::{Block, Call, Diag, File, Kind, parse};
 use crate::smt::{Answer, Mode, Solver, find, script};
+use crate::spec::mentions;
 use crate::verify::{Report, Trouble, check_block, title, with_part, with_stack};
 
 /// Runs in revm after every proof, to catch a mistake of our own.
@@ -161,6 +162,9 @@ fn assumptions(file: &File, code: &[u8], hashes: bool) -> Vec<String> {
             let r: Vec<String> = b.requires.iter().map(|e| e.to_string()).collect();
             v.push(format!("Of {} only calls are covered for which: {}.", title(b), r.join(" && ")));
         }
+        if b.may_revert.iter().any(|e| e.kind == Kind::Bool(true)) {
+            v.push(format!("{} may fail at any time; what is said of it is about calls that succeed.", title(b)));
+        }
         if b.modifies_all {
             v.push(format!("{} may change any storage; only `ensures` says something about it.", title(b)));
         }
@@ -170,14 +174,11 @@ fn assumptions(file: &File, code: &[u8], hashes: bool) -> Vec<String> {
     }
     if !file.invariants.is_empty() {
         v.push("The invariants of the contract are taken to hold before a call and shown to hold after it. That they hold after deployment is not checked.".into());
-        if file.invariants.iter().any(|e| {
-            let s = e.to_string();
-            s.contains("balance")
-        }) {
+        if file.invariants.iter().any(|e| mentions(file, e, &["balance", "selfbalance"])) {
             v.push("Where an invariant speaks of the balance of the contract, before a call it means the balance without the value of the call. Between calls that balance can only grow: nothing but this code spends it, so the account has no key of its own and is no proxy for other code.".into());
         }
-        if !all {
-            v.push("A call that is not covered could break the invariants of the contract.".into());
+        if !all || file.blocks.iter().any(|b| !b.requires.is_empty()) {
+            v.push("A call that is not covered could break the invariants of the contract, and after it nothing here is known to hold.".into());
         }
     }
     if hashes {
@@ -546,7 +547,7 @@ fn about_part(p: &crate::block::Part, solver: &Solver) -> Result<Result<Vec<Stri
     }
     let fails = a.or(&[p.must_revert, p.may_revert]);
     let always = a.as_bool(fails) == Some(true);
-    let meant = b.reverts.iter().any(|e| e.kind == crate::lang::Kind::Bool(true));
+    let meant = b.reverts.iter().any(|e| e.kind == Kind::Bool(true));
     if !meant && (always || (a.as_bool(fails).is_none() && ask(&p.hyps, fails)? == Answer::Unsat)) {
         w.push(format!(
             "{name}: code that always reverts would do. Say `reverts when` for what must fail, and nothing else may."

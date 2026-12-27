@@ -1,6 +1,7 @@
 //! The language of specifications: its words, its grammar, and errors that say what to write instead.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use num_bigint::BigUint;
 
@@ -266,6 +267,24 @@ pub enum Kind {
     Sum(String, B, B, B),
     Old(B),
     Entry(B),
+}
+
+impl Expr {
+    /// The expressions it is made of, from left to right.
+    pub fn parts(&self) -> Vec<&Expr> {
+        match &self.kind {
+            Kind::Num(_) | Kind::Str(_) | Kind::Bool(_) | Kind::Name(_) => vec![],
+            Kind::Not(x) | Kind::Neg(x) | Kind::BitNot(x) | Kind::Old(x) | Kind::Entry(x) => vec![x],
+            Kind::Bin(_, x, y) | Kind::Index(x, y) => vec![x, y],
+            Kind::If(x, y, z) | Kind::Sum(_, x, y, z) => vec![x, y, z],
+            Kind::Field(x, _, v) => [&**x].into_iter().chain(v).collect(),
+            Kind::Call(_, v) => v.iter().collect(),
+            Kind::Quant(_, _, _, range, body) => {
+                let ends = range.iter().flat_map(|(x, y)| [&**x, &**y]);
+                ends.chain([&**body]).collect()
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for Expr {
@@ -700,6 +719,7 @@ impl Parser {
             self.next();
             match w.as_str() {
                 "fork" => {
+                    once(pos, "fork")?;
                     f.fork = match self.name("the name of a fork")?.as_str() {
                         "shanghai" => Fork::Shanghai,
                         "cancun" => Fork::Cancun,
@@ -778,6 +798,7 @@ impl Parser {
         {
             return fail(b.pos, format!("nothing is left for `otherwise`: `entry {}` is about any calldata", e.name));
         }
+        one_meaning(&f)?;
         Ok(f)
     }
 
@@ -794,9 +815,6 @@ impl Parser {
                 for (i, r) in returns.iter_mut().enumerate() {
                     if r.name.is_empty() {
                         r.name = if single { "result".into() } else { format!("result{i}") };
-                    }
-                    if params.iter().any(|p| p.name == r.name) {
-                        return fail(r.pos, format!("`{}` is a parameter and a result", r.name));
                     }
                 }
                 (name, Call::Function { params, returns })
@@ -1110,6 +1128,76 @@ impl Parser {
         let hi = self.binary(6)?;
         Ok((Box::new(lo), Box::new(hi)))
     }
+}
+
+/// What names stand for at some place.
+type Names<'f> = BTreeMap<&'f str, &'static str>;
+
+/// A name has one meaning wherever it can be used. With `returns (uint256 total)` and a variable `total` in storage,
+/// `ensures total == old(total)` would speak of the result twice, be true of any code, and look like a promise.
+fn one_meaning(f: &File) -> R<()> {
+    fn add<'f>(names: &mut Names<'f>, n: &'f str, what: &'static str, pos: Pos) -> R<()> {
+        match names.insert(n, what) {
+            None => Ok(()),
+            Some(first) => Err(Diag::new(pos, format!("`{n}` is the name of {first} and of {what}"))
+                .help("take another name for one of them; the name of an argument has no effect on the calldata")),
+        }
+    }
+    let mut all = Names::new();
+    for s in &f.slots {
+        add(&mut all, &s.name, "a variable of the contract", s.pos)?;
+    }
+    for d in &f.defines {
+        add(&mut all, &d.name, "a definition", d.pos)?;
+    }
+    for d in &f.defines {
+        let mut names = all.clone();
+        for p in &d.params {
+            add(&mut names, &p.name, "a parameter", p.pos)?;
+        }
+        bound_once([&d.body].into_iter().chain(&d.decreases), &names)?;
+    }
+    bound_once(&f.invariants, &all)?;
+    for b in &f.blocks {
+        let mut names = all.clone();
+        if let Call::Function { params, returns } = &b.call {
+            for p in params {
+                add(&mut names, &p.name, "a parameter", p.pos)?;
+            }
+            for r in returns {
+                add(&mut names, &r.name, "a result", r.pos)?;
+            }
+        }
+        for (pos, n, _) in &b.lets {
+            add(&mut names, n, "a `let`", *pos)?;
+        }
+        let said = [&b.requires, &b.ensures, &b.ensures_revert, &b.reverts, &b.may_revert, &b.modifies];
+        let logged = b.emits.iter().flat_map(|e| e.args.iter().chain(&e.when));
+        bound_once(said.into_iter().flatten().chain(logged).chain(b.lets.iter().map(|l| &l.2)), &names)?;
+    }
+    Ok(())
+}
+
+/// The variables of quantifiers and sums have names of their own.
+fn bound_once<'f>(exprs: impl IntoIterator<Item = &'f Expr>, names: &Names<'f>) -> R<()> {
+    let names = Rc::new(names.clone());
+    let mut todo: Vec<(&Expr, Rc<Names>)> = exprs.into_iter().map(|e| (e, names.clone())).collect();
+    while let Some((e, names)) = todo.pop() {
+        if let Kind::Quant(_, n, ..) | Kind::Sum(n, ..) = &e.kind {
+            if let Some(first) = names.get(n.as_str()) {
+                return Err(Diag::new(e.pos, format!("`{n}` is the name of {first} already"))
+                    .help("take another name for the variable that stands for each value"));
+            }
+            let mut inner = Names::clone(&names);
+            inner.insert(n, "a variable that stands for each value");
+            let inner = Rc::new(inner);
+            // The range is not about the variable, but nothing is lost by treating it alike.
+            todo.extend(e.parts().into_iter().map(|x| (x, inner.clone())));
+        } else {
+            todo.extend(e.parts().into_iter().map(|x| (x, names.clone())));
+        }
+    }
+    Ok(())
 }
 
 /// The type with this name, if it is a plain one.

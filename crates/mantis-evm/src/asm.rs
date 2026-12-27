@@ -6,8 +6,8 @@ use num_bigint::BigUint;
 
 use crate::lang::{Diag, Expr, Fork, Kind, Parser, Pos, R, closest, fail};
 use crate::op;
-use crate::spec::selector;
-use crate::term::{keccak, to_bytes};
+use crate::spec::of_signature;
+use crate::term::to_bytes;
 
 /// Larger code cannot be put on chain (EIP-170).
 pub const MAX_CODE: usize = 24_576;
@@ -164,7 +164,7 @@ fn uncomment(line: &str) -> &str {
     &line[..end]
 }
 
-/// Splits a line at blanks, but keeps `selector("f(address, uint256)")` together.
+/// Splits a line at blanks, but keeps `selector("f(address, uint256)")` together, so that the error is about it.
 fn words(line: &str) -> Vec<(u32, String)> {
     let (mut out, mut cur, mut start) = (vec![], String::new(), 0);
     let (mut quote, mut depth) = (false, 0u32);
@@ -361,8 +361,7 @@ fn push(x: &str, width: Option<usize>, pos: Pos) -> R<Item> {
         let e = Parser::new(x, pos)?.only_expr()?;
         match &e.kind {
             Kind::Call(f, args) if f == "selector" || f == "topic" => match &args[..] {
-                [Expr { kind: Kind::Str(s), .. }] if f == "selector" => Some(BigUint::from(selector(s))),
-                [Expr { kind: Kind::Str(s), .. }] => Some(keccak(s.as_bytes())),
+                [Expr { kind: Kind::Str(s), .. }] => Some(of_signature(f, s, pos)?),
                 _ => return fail(pos, format!("`{f}` needs a signature in quotes")),
             },
             _ => return fail(pos, "only selector(\"...\") and topic(\"...\") can be pushed"),

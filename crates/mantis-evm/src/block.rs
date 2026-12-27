@@ -23,8 +23,8 @@ struct Allowed {
 enum Extent {
     /// Offset and number of bits.
     Field(u32, u32),
-    /// All keys with so many bits.
-    Mapping(u32),
+    /// All keys with so many bits, and the number of bits of each value.
+    Mapping(u32, u32),
 }
 
 pub struct Part<'s, 'a> {
@@ -71,7 +71,7 @@ impl<'s, 'a> Part<'s, 'a> {
         let mut cx = spec.cx(pre, Look::state(pre));
         cx.names = names;
         for (_, n, e) in &block.lets {
-            let v = cx.value(e)?;
+            let v = cx.one_value(e, "let")?;
             cx.names.push((n.clone(), v));
         }
         for e in &block.requires {
@@ -100,10 +100,14 @@ impl<'s, 'a> Part<'s, 'a> {
         for e in &block.modifies {
             let p = cx.place(e)?;
             let what = match &p.ty {
-                Ty::Map(k, v) if v.bits().is_some() => Extent::Mapping(k.bits().unwrap_or(256)),
+                Ty::Map(k, v) if v.bits().is_some() && !matches!(**k, Ty::Int(_)) => {
+                    // Of the eight bits a truth value takes, a key has one.
+                    let key = if **k == Ty::Bool { 1 } else { k.bits().unwrap_or(256) };
+                    Extent::Mapping(key, v.bits().unwrap_or(256))
+                }
                 Ty::Map(..) | Ty::Array(_) => {
                     return Err(Diag::new(e.pos, format!("`modifies` cannot name all of a {}", p.ty))
-                        .help("name one of its elements, or a mapping whose values are plain"));
+                        .help("name its elements, `m[k]`; a whole mapping can be named if its keys are not signed and its values are plain"));
                 }
                 t => Extent::Field(p.offset, t.bits().unwrap_or(256)),
             };
@@ -140,19 +144,19 @@ impl<'s, 'a> Part<'s, 'a> {
             let (x, y) = (a.select(old, s), a.select(new, s));
             let mut any = vec![a.eq(x, y)];
             for w in self.allowed.iter().filter(|w| w.transient == transient) {
-                any.push(match w.what {
-                    Extent::Mapping(key) => a.member(s, w.slot, key),
-                    Extent::Field(off, n) => {
-                        let mut same = vec![a.eq(s, w.slot)];
-                        if off > 0 {
-                            same.push(a.eq(a.extract(off - 1, 0, x), a.extract(off - 1, 0, y)));
-                        }
-                        if off + n < 256 {
-                            same.push(a.eq(a.extract(255, off + n, x), a.extract(255, off + n, y)));
-                        }
-                        a.and(&same)
-                    }
-                });
+                let (here, off, n) = match w.what {
+                    Extent::Mapping(key, n) => (a.member(s, w.slot, key), 0, n),
+                    Extent::Field(off, n) => (a.eq(s, w.slot), off, n),
+                };
+                // What lies in the same slot beside it stays as it is.
+                let mut same = vec![here];
+                if off > 0 {
+                    same.push(a.eq(a.extract(off - 1, 0, x), a.extract(off - 1, 0, y)));
+                }
+                if off + n < 256 {
+                    same.push(a.eq(a.extract(255, off + n, x), a.extract(255, off + n, y)));
+                }
+                any.push(a.and(&same));
             }
             all.push(a.forall(0, 256, a.or(&any)));
         }
@@ -486,22 +490,14 @@ fn places(e: &Expr) -> Vec<&Expr> {
     let mut todo = vec![e];
     while let Some(e) = todo.pop() {
         match &e.kind {
-            Kind::Num(_) | Kind::Str(_) | Kind::Bool(_) => {}
             Kind::Name(_) => out.push(e),
-            Kind::Index(_, b) => {
+            Kind::Index(_, i) => {
                 out.push(e);
-                todo.push(b);
+                todo.push(i);
             }
-            Kind::Bin(_, a, b) => todo.extend([&**b, &**a]),
-            Kind::Field(a, _, v) => {
-                todo.push(a);
-                todo.extend(v);
-            }
-            Kind::Call(_, v) => todo.extend(v),
-            Kind::Not(a) | Kind::Neg(a) | Kind::BitNot(a) | Kind::Old(a) | Kind::Entry(a) => todo.push(a),
-            Kind::If(a, b, c) => todo.extend([&**c, &**b, &**a]),
             // Their variables have no value outside.
             Kind::Sum(..) | Kind::Quant(..) => {}
+            _ => todo.extend(e.parts().into_iter().rev()),
         }
     }
     out

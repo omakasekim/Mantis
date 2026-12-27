@@ -7,6 +7,8 @@ is true afterwards. The words are few, and the plain way to say something is the
   does not fit into 256 bits. Whoever wants the machine's arithmetic writes `wrap(a + b)`.
 - What is not allowed is forbidden: without `reverts when` a function must never fail, without `modifies` it must
   change nothing, without `emits` it must log nothing.
+- A name has one meaning. An argument, a result, a `let` or the variable of a `forall` cannot be called like a variable
+  of the contract or like each other. What could be taken for something else is an error, with a line on what to write.
 
 ```
 contract Token
@@ -47,8 +49,8 @@ Arguments can also be `bytes`, `uint256[]`, `int256[]` and `bytes32[]`.
 ## Calls
 
 - `function name(T a, T b) returns (T r)` is about calldata with the right selector, of sufficient length, and with
-  nothing in the unused bits of an argument. A single result without a name is called `result`. Two parts for the
-  same function are allowed, with different `requires`.
+  nothing in the unused bits of an argument. A single result without a name is called `result`, several are `result0`,
+  `result1` and so on. Two parts for the same function are allowed, with different `requires`.
 - `entry name` is about any calldata at all. Look at it with `calldata.size`, `calldata.word(i)`, `calldata.byte(i)`.
 - `otherwise` is about every calldata that is no call of a function above. Mostly it is `otherwise reverts`.
 
@@ -59,15 +61,16 @@ Below it, in any order and number:
 | `requires P` | only calls with P are covered. A caller who does not keep to it gets no promise: prefer `reverts when` |
 | `reverts when P` | it fails if P, and if not P it does not |
 | `may revert when P` | it may fail if P, but need not. `may revert` alone allows it always |
-| `modifies a, b[c]` | nothing else in storage changes. A whole mapping can be named, or `everything` |
+| `modifies a, b[c]` | nothing else in storage changes, not even in the same slot. A whole mapping can be named, or `everything` |
 | `ensures P` | true after success |
 | `ensures on revert P` | true after a failure, about `returndata` |
 | `emits E(x, y) when P` | on success exactly the events named, in this order. `emits anything` says nothing |
 | `let x = ...` | a value before the call |
 
 `P` in `requires`, `reverts when`, `may revert when` and places in `modifies` speak of the state before the call. In
-`ensures`, `emits` and `invariant` a variable has its value afterwards, and `old(...)` gives the one before.
-Failing means REVERT as well as any way the machine stops a program, except for lack of gas.
+`ensures`, `emits` and `invariant` a variable has its value afterwards, and `old(...)` gives the one before. It is about
+one value: `old(balances[to])`, not `old(balances)[to]`. Failing means REVERT as well as any way the machine stops a
+program, except for lack of gas.
 
 ## Balance and invariants
 
@@ -86,8 +89,9 @@ others: these are different in the next call.
 
 ## Expressions
 
-- `+ - * ** / %` on whole numbers of any size; dividing by zero gives zero. `& | ^ ~ << >>` on numbers that are not
-  negative. `wrap(x)` is x modulo 2**256, `wrap(x, 128)` modulo 2**128, `signed(x)` reads a word as a signed number.
+- `+ - * ** / %` on whole numbers of any size; dividing by zero gives zero. `& | ^ << >>` on numbers that are not
+  negative, and `~` on words of 256 bits. `wrap(x)` is x modulo 2**256, `wrap(x, 128)` modulo 2**128, `signed(x)` reads
+  a word as a signed number.
 - `== != < <= > >=`, `&& || !`, `==>` and `<==>`, `if c then a else b`, `min(a, b)`, `max(a, b)`.
 - `caller`, `callvalue`, `origin`, `self`, `timestamp`, `blocknumber`, `chainid`, `basefee`, `coinbase`, `gasprice`,
   `gaslimit`, `prevrandao`, `blobbasefee`, `balance(a)`, `selfbalance`.
@@ -98,7 +102,7 @@ others: these are different in the next call.
 - `sum(m)` over all keys of a mapping, `sum(xs)` over a list, `sum(i in 0..n: xs[i])`. Sums never wrap around.
 - `forall address a: P`, `exists address a: P`, `forall i in 0..n: P`.
 - `hash(a, b)` is keccak256 of 32-byte words, `selector("f(uint256)")`, `topic("E(address)")`.
-- `address(x)`, `uint256(x)` and `bytes32(x)` convert.
+- `uint256(x)` and `bytes32(x)` convert what surely fits, and `address(x)` takes the low 160 bits.
 
 ## Before approving one
 
