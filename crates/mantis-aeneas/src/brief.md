@@ -31,9 +31,13 @@ theorem Solution.double_ok : ∀ x : U32, 2 * x.val ≤ U32.max → Solution.dou
 About the translation:
 
 - `f x ⦃ r => P r ⦄` says that the function ends without a panic or an overflow, and that `P` holds of what it returns.
-- `+`, `-`, `*`, `/`, `[i]` can fail in Rust, so they are steps in Lean. `step` (`step as ⟨r, h⟩`, `step*`) takes the
-  next one with what is known about it, and leaves its preconditions as goals. `scalar_tac` decides linear arithmetic
-  about machine numbers. A theorem of yours marked `@[step]` is used by `step` for calls of your functions.
+- `+`, `-`, `*`, `/`, `[i]` can fail in Rust, so they are steps in Lean. `step as ⟨r, h⟩` takes the next one with what is
+  known about it, and leaves its preconditions as goals; `step*` takes all it can. `scalar_tac` decides linear arithmetic
+  about machine numbers.
+- For a call of one of your own functions: `step with my_theorem a b as ⟨r, h⟩`, or mark the theorem `@[step]`. If the call is
+  the last thing, that leaves the claim about `r`. `WP.spec_ok : ok x ⦃ P ⦄ ↔ P x` and `WP.spec_mono` do it by hand.
+- Do not take a `Result` apart with `cases` or `match`: in this version of Aeneas `ok`, `fail` and `div` are no constructors.
+  `split` is right for `if` and `match` in the program.
 - A `while` loop becomes `f_loop`, defined with `loop`, and `f_loop.body`. Use `loop.spec_decr_nat` with a number that
   gets smaller and an invariant. A recursive function in Rust is often easier: prove its theorem by induction, or with
   `termination_by` and `decreasing_by scalar_tac`.
