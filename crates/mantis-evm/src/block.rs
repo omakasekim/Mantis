@@ -10,7 +10,7 @@ use crate::eval::{Eval, Model, Undecided, Val};
 use crate::facts::Bounded;
 use crate::lang::*;
 use crate::run::{Ending, Input, Outcome, run};
-use crate::spec::{Cx, Duty, Log, Look, Place, Spec, State, V, show_number, show_value, signature};
+use crate::spec::{Cx, Duty, Log, Look, Spec, State, V, show_number, show_value, signature};
 use crate::term::{Arena, Fun, Node, Sort, T, keccak, to_bytes};
 
 /// What `modifies` allows to change.
@@ -18,6 +18,8 @@ struct Allowed {
     transient: bool,
     slot: T,
     what: Extent,
+    /// Whether there can be such a place.
+    possible: T,
 }
 
 enum Extent {
@@ -117,7 +119,7 @@ impl<'s, 'a> Part<'s, 'a> {
                 }
                 t => Extent::Field(p.offset, t.bits().unwrap_or(256)),
             };
-            allowed.push(Allowed { transient: p.transient, slot: p.slot, what });
+            allowed.push(Allowed { transient: p.transient, slot: p.slot, what, possible: cx.possible(&p) });
         }
         let env = &spec.env;
         let least = match &block.call {
@@ -175,7 +177,7 @@ impl<'s, 'a> Part<'s, 'a> {
                     Extent::Field(off, n) => (a.eq(s, w.slot), off, n),
                 };
                 // What lies in the same slot beside it stays as it is.
-                let mut same = vec![here];
+                let mut same = vec![here, w.possible];
                 if off > 0 {
                     same.push(a.eq(a.extract(off - 1, 0, x), a.extract(off - 1, 0, y)));
                 }
@@ -459,14 +461,16 @@ impl<'s, 'a> Part<'s, 'a> {
                 continue;
             }
             let Ok(slot) = e.bv(p.slot) else { continue };
-            let Some(s) = self.stored(&p, &slot, input) else {
-                continue;
-            };
+            let there = self.cx.there(&p);
+            let Some(s) = show(&mut e, &self.cx.load(V::Place(p)), a, self.spec.env.calldata) else { continue };
             let name = x.to_string();
             if !out.iter().any(|v| v.0 == name) {
                 out.push((name, s));
             }
-            named.insert(slot);
+            // What is found beyond the end of a list is something else.
+            if e.truth(there) == Ok(true) {
+                named.insert(slot);
+            }
         }
         for (k, v) in input.storage.iter().filter(|(k, _)| !named.contains(*k)).take(12) {
             out.push((format!("storage[{}]", show_number(k)), show_number(v)));
@@ -475,13 +479,6 @@ impl<'s, 'a> Part<'s, 'a> {
             out.push(("calldata".into(), show_bytes(&input.calldata)));
         }
         out
-    }
-
-    fn stored(&self, p: &Place, slot: &BigUint, input: &Input) -> Option<String> {
-        let m = if p.transient { &input.transient } else { &input.storage };
-        let w = m.get(slot).cloned().unwrap_or_default();
-        let n = p.ty.bits()?;
-        Some(show_value(&((w >> p.offset) & crate::term::mask(n)), &p.ty))
     }
 }
 

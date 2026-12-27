@@ -38,6 +38,47 @@ pub struct Prepared {
     pub approximate: bool,
 }
 
+/// The same said in fewer words. What is asserted on its own is true wherever else it stands, and with that put in, the
+/// two sides of an equation are often the same term: an element of a list, say, that is there because the code has
+/// compared its number with the length.
+pub fn settle(a: &Arena, all: &[T]) -> Vec<T> {
+    let plain = |t: T| match &*a.node(t) {
+        Node::Not(x) => (*x, a.bool(false)),
+        _ => (t, a.bool(true)),
+    };
+    let (mut each, mut todo) = (BTreeSet::new(), all.to_vec());
+    while let Some(f) = todo.pop() {
+        match &*a.node(f) {
+            Node::And(v) => todo.extend(v),
+            Node::Not(x) => match &*a.node(*x) {
+                Node::Or(v) => todo.extend(v.iter().map(|x| a.not(*x))),
+                _ => _ = each.insert(f),
+            },
+            _ => _ = each.insert(f),
+        }
+    }
+    let mut known: HashMap<T, T> = each.iter().map(|t| plain(*t)).collect();
+    known.retain(|t, _| matches!(&*a.node(*t), Node::Ult(..) | Node::Slt(..) | Node::Eq(..) | Node::Var(..)));
+    let (mut with, mut out) = (known.clone(), BTreeSet::new());
+    for t in a.reachable(&each.iter().copied().collect::<Vec<_>>()) {
+        // Nothing can be put in here.
+        if !known.contains_key(&t) && children(&a.node(t)).iter().all(|x| with.get(x) == Some(x)) {
+            with.insert(t, t);
+        }
+    }
+    for t in each {
+        // Where it is asserted it has to stay. In its parts others can be put in, as nothing is a part of its own part:
+        // going from the small ones to the large, each follows from what is left.
+        let (x, _) = plain(t);
+        with.remove(&x);
+        let less = a.replace(x, &mut with, &[]);
+        with.extend(known.get(&x).map(|v| (x, *v)));
+        out.insert(if x == t { less } else { a.not(less) });
+    }
+    out.remove(&a.bool(true));
+    out.into_iter().collect()
+}
+
 const MAX_INSTANCES: usize = 40;
 const MAX_HASHES: usize = 70;
 /// Hashes are taken to be at least this far from each other and from both ends of the slots.
@@ -650,5 +691,54 @@ impl Facts<'_> {
         facts.sort();
         facts.dedup();
         facts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eval::Val;
+    use crate::rng::Rng;
+
+    /// What `settle` makes of a question holds for the same values. For small variables all of them can be tried.
+    #[test]
+    fn fewer_words_say_the_same() {
+        let (mut r, mut shorter) = (Rng::new(5), 0);
+        for round in 0..600 {
+            let a = Arena::new();
+            let vars = ["x", "y", "z"].map(|n| a.var(n, Sort::Bv(2)));
+            let flag = a.var("p", Sort::Bool);
+            let mut numbers = [&vars[..], &[a.num(1, 2), a.num(2, 2)]].concat();
+            let mut truths = vec![flag];
+            for _ in 0..14 {
+                let (x, y) = (*r.pick(&numbers), *r.pick(&numbers));
+                let (p, q) = (*r.pick(&truths), *r.pick(&truths));
+                match r.below(9) {
+                    0 | 1 => numbers.push(a.ite(p, x, y)),
+                    2 => numbers.push(a.add(x, y)),
+                    3 => truths.push(a.ult(x, y)),
+                    4 => truths.push(a.slt(x, y)),
+                    5 => truths.push(a.eq(x, y)),
+                    6 => truths.push(a.and(&[a.not(p), q])),
+                    7 => truths.push(a.or(&[p, a.not(q)])),
+                    _ => truths.push(a.eq(p, q)),
+                }
+            }
+            let some = |r: &mut Rng| if r.below(2) == 0 { *r.pick(&truths) } else { a.not(*r.pick(&truths)) };
+            let all: Vec<T> = (0..2 + r.below(4)).map(|_| some(&mut r)).collect();
+            let less = settle(&a, &all);
+            shorter += u32::from(a.reachable(&less).len() < a.reachable(&all).len());
+            for n in 0..128u32 {
+                let mut m = Model::default();
+                for (i, v) in vars.iter().enumerate() {
+                    m.vars.insert(*v, Val::Bv((n >> (2 * i) & 3).into()));
+                }
+                m.vars.insert(flag, Val::Bool(n >> 6 == 1));
+                let mut e = Eval::new(&a, &[], &m);
+                let mut holds = |v: &[T]| v.iter().all(|t| e.truth(*t).unwrap());
+                assert_eq!(holds(&all), holds(&less), "round {round}, values {n:#b}");
+            }
+        }
+        assert!(shorter > 100, "{shorter}");
     }
 }

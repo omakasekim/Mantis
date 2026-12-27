@@ -31,7 +31,8 @@ get:
 - Operands are taken from the top of the stack: `PUSH 2 PUSH 5 SUB` is 5 - 2, `PUSH value PUSH slot SSTORE`,
   `PUSH b PUSH a LT` is a < b, `PUSH condition PUSH label JUMPI`, `PUSH length PUSH offset RETURN`.
 - A mapping `m` at slot `p` has `m[k]` at keccak256 of k and p, each 32 bytes. An element `i` of a list at slot `p` is
-  at keccak256(p) + i, and its length is at p.
+  at keccak256(p) + i, and its length is at p. Compare `i` with the length first: in the specification an element behind
+  the end is 0 and cannot be changed, and what lies there belongs to something else.
 - CALL, STATICCALL, DELEGATECALL, CALLCODE, CREATE, CREATE2, EXTCODECOPY and SELFDESTRUCT are not modelled. A run that
   can reach one is not accepted.
 - An access to memory at an offset that comes from outside must be bounded: beyond 2**42 it counts as a failure.

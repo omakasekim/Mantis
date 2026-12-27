@@ -477,7 +477,7 @@ fn values(text: &str, n: usize) -> Option<Vec<BigUint>> {
 mod tests {
     use super::*;
     use crate::eval::{Eval, Model, Val};
-    use crate::facts::Facts;
+    use crate::facts::{Facts, settle};
     use crate::rng::Rng;
     use crate::term::{mask, pow2};
 
@@ -492,7 +492,7 @@ mod tests {
         if mode == Mode::Open {
             all.extend(p.products);
         }
-        let s = script(a, &all, mode, false);
+        let s = script(a, &settle(a, &all), mode, false);
         solver().ask(&s, Duration::from_secs(20)).unwrap() == Answer::Unsat
     }
 

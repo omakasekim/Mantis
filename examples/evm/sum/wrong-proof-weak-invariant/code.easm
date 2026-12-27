@@ -19,8 +19,8 @@ total:
 loop:
   @let i = stack[0]
   @let done = stack[1]
-  @invariant i <= xs.length + 1
-  @invariant done == sum(k in 0..i: xs[k])
+  @invariant i <= xs.length
+  @invariant done <= sum(k in 0..i: xs[k])
   @decreases xs.length - i
   DUP3 DUP2 LT ISZERO PUSH end JUMPI
   DUP4 DUP2 PUSH 5 SHL ADD CALLDATALOAD         // x i total length first

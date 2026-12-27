@@ -79,7 +79,8 @@ which some true facts are known, and exactly after that. The facts are checked f
 **Several questions for one statement.** z3 is asked first with part of what is known, which is often enough and
 quicker. `unsat` from less is worth as much; any other answer to such a question is ignored. A statement can also be
 split into cases that together are all there are: its parts, two slots that are equal or not, the last element and
-the others. It counts as shown only if every case is.
+the others. It counts as shown only if every case is. Within one question, what is asserted on its own is put in as true
+wherever else it stands. For small words the tests try all values to see that this changes nothing.
 
 **Memory.** It is an array of bytes, zero at first. To touch a byte beyond 2^42 costs more gas than a 64-bit counter
 can hold, so it counts as a failure. For anything closer, enough gas is assumed. An invariant can name any offset; from
@@ -93,6 +94,12 @@ is said about other calls, and the proof says so.
 **Storage.** It is one array of words. An element of a mapping lies at a hash, as in Solidity. That two elements are
 different places, and not the place of a simple variable, is not known by itself but follows from the assumptions about
 hashes below.
+
+**Lists.** An element of a list is zero from the end of the list on, in calldata as well as in storage. What really lies
+there belongs to something else: element `i` of a list in storage is `i` slots behind a hash, and if `i` is large enough
+that is any slot, the owner's for example. So `modifies list[i]` names nothing from element 2^64 on, and code that does
+not compare with the length is refused, whether or not somebody thought of saying so. Where the length itself could be
+that large, the specification needs an invariant that bounds it.
 
 **`sum(m)` over a mapping** is an unknown that changes with each write by the difference between the new and the old
 value. That it is at least as large as each value in it is used too.

@@ -15,6 +15,9 @@ use crate::term::{Arena, Bin, Fun, Node, Sort, T, keccak, low64, pow2};
 
 /// Calldata is taken to be no longer than this; the gas for more has never existed.
 pub const MAX_CALLDATA: u64 = 1 << 32;
+/// A list in storage has less than two to the power of this many elements. The slots of more would reach those of other
+/// variables, and go on at 0 after the last one.
+pub const LIST_BITS: u32 = 64;
 const MAX_WIDTH: u32 = 4096;
 const PARAM_LEVEL: u32 = 1000;
 
@@ -141,6 +144,8 @@ pub struct Place {
     /// In bits.
     pub offset: u32,
     pub ty: Ty,
+    /// The elements of lists it lies in: the slot with the length of the list, and which element it is.
+    pub within: Vec<(T, T)>,
 }
 
 #[derive(Clone, Debug)]
@@ -753,15 +758,32 @@ impl<'s, 'a> Cx<'s, 'a> {
         Ok(if matches!(ty, Ty::Int(_)) { a.sext(t, 256) } else { a.zext(t, 256) })
     }
 
-    /// What is there at the moment looked at, if it is something plain in storage.
+    /// What is there at the moment looked at, if it is something plain in storage. That is 0 beyond the end of a list.
     pub fn load(&self, v: V) -> V {
         match v {
             V::Place(p) if p.ty.bits().is_some() => {
-                let arr = if p.transient { self.now.state.transient } else { self.now.state.storage };
-                self.field(self.a().select(arr, p.slot), p.offset, &p.ty)
+                let a = self.a();
+                let word = a.ite(self.there(&p), a.select(self.words(&p), p.slot), a.word(0));
+                self.field(word, p.offset, &p.ty)
             }
             v => v,
         }
+    }
+
+    fn words(&self, p: &Place) -> T {
+        if p.transient { self.now.state.transient } else { self.now.state.storage }
+    }
+
+    /// Whether the lists it lies in are long enough at the moment looked at.
+    pub fn there(&self, p: &Place) -> T {
+        let a = self.a();
+        a.and(&p.within.iter().map(|(len, i)| a.ult(*i, a.select(self.words(p), *len))).collect::<Vec<_>>())
+    }
+
+    /// Whether it can be there at all, however long the lists are.
+    pub fn possible(&self, p: &Place) -> T {
+        let a = self.a();
+        a.and(&p.within.iter().map(|(_, i)| a.fits(*i, LIST_BITS)).collect::<Vec<_>>())
     }
 
     pub fn truth(&self, e: &Expr) -> R<T> {
@@ -932,7 +954,8 @@ impl<'s, 'a> Cx<'s, 'a> {
         let num = |t: T| Ok(V::Num(N { t, signed: false }));
         if let Some((s, at)) = self.spec.slots.get(n) {
             self.state_allowed(pos, "storage")?;
-            return Ok(V::Place(Place { transient: s.transient, slot: *at, offset: 8 * s.offset, ty: s.ty.clone() }));
+            let (offset, ty) = (8 * s.offset, s.ty.clone());
+            return Ok(V::Place(Place { transient: s.transient, slot: *at, offset, ty, within: vec![] }));
         }
         if let Some(d) = self.spec.file.defines.iter().find(|d| d.name == n) {
             if !d.params.is_empty() {
@@ -1156,7 +1179,8 @@ impl<'s, 'a> Cx<'s, 'a> {
                         V::Word(t) => t,
                         _ => self.index(i)?,
                     };
-                    return Ok(V::Place(Place { transient: n == "transient", slot: v, offset: 0, ty: Ty::Uint(256) }));
+                    let (transient, ty) = (n == "transient", Ty::Uint(256));
+                    return Ok(V::Place(Place { transient, slot: v, offset: 0, ty, within: vec![] }));
                 }
                 "stack" => {
                     let Some(s) = &self.now.stack else {
@@ -1188,18 +1212,28 @@ impl<'s, 'a> Cx<'s, 'a> {
                         )
                         .help("name the slot yourself: `storage[...]`"));
                     }
-                    let slot = a.add(a.keccak(&[p.slot]), self.index(i)?);
-                    Ok(V::Place(Place { slot, offset: 0, ty: (**t).clone(), ..p }))
+                    let i = self.index(i)?;
+                    let (slot, ty) = (a.add(a.keccak(&[p.slot]), i), (**t).clone());
+                    let mut within = p.within;
+                    within.push((p.slot, i));
+                    Ok(V::Place(Place { transient: p.transient, slot, offset: 0, ty, within }))
                 }
                 t => fail(pos, format!("{t} has no elements")),
             },
-            V::List(_, first, ty) if ty != Ty::Bytes => {
-                let at = a.add(first, a.scale(self.index(i)?, &BigUint::from(32u8)));
-                Ok(self.typed(self.spec.env.read(a, at, 32), &ty))
+            V::List(len, first, ty) if ty != Ty::Bytes => {
+                Ok(self.typed(self.argument(len, first, self.index(i)?, 32), &ty))
             }
             V::List(..) => Err(Diag::new(pos, "bytes have no elements of this kind").help("write `x.byte(i)`")),
             v => fail(pos, format!("{} has no elements", kind_name(&v))),
         }
+    }
+
+    /// Element `i` of a list in calldata, each of so many bytes, and 0 beyond its end: what lies there belongs to
+    /// something else.
+    fn argument(&self, len: T, first: T, i: T, bytes: u32) -> T {
+        let a = self.a();
+        let at = a.add(first, a.scale(i, &BigUint::from(bytes)));
+        a.ite(a.ult(i, len), self.spec.env.read(a, at, bytes), a.num(0, 8 * bytes))
     }
 
     fn member(&self, x: &Expr, f: &str, args: &[Expr], pos: Pos) -> R<V> {
@@ -1256,7 +1290,7 @@ impl<'s, 'a> Cx<'s, 'a> {
         }
         match (self.raw(x)?, f) {
             (V::List(len, ..), "length") => num(len),
-            (V::List(_, first, Ty::Bytes), "byte") => num(self.spec.env.read(a, a.add(first, one()?), 1)),
+            (V::List(len, first, Ty::Bytes), "byte") => num(self.argument(len, first, one()?, 1)),
             (V::Place(p), "length") if matches!(p.ty, Ty::Array(_)) => Ok(V::Place(Place { ty: Ty::Uint(256), ..p })),
             (v, _) => fail(pos, format!("{} has no `{f}`", kind_name(&v))),
         }
@@ -1373,8 +1407,8 @@ impl<'s, 'a> Cx<'s, 'a> {
                 match self.raw(&args[0])? {
                     V::Place(p) => self.map_sum(&p, pos),
                     V::List(len, first, Ty::Uint(256)) => {
-                        let at = a.add(first, a.scale(a.bound(self.level, 256), &BigUint::from(32u8)));
-                        num(a.sum(self.level, self.spec.env.read(a, at, 32), a.word(0), len))
+                        let each = self.argument(len, first, a.bound(self.level, 256), 32);
+                        num(a.sum(self.level, each, a.word(0), len))
                     }
                     v => fail(pos, format!("{} has no sum", kind_name(&v))),
                 }
@@ -1433,8 +1467,9 @@ impl<'s, 'a> Cx<'s, 'a> {
             return fail(pos, "there are too many writes to follow this sum");
         }
         let start = a.map_sum(arr, p.slot, key, *val, 0);
+        let there = self.there(p);
         if writes.is_empty() {
-            return Ok(V::Num(N { t: start, signed: false }));
+            return Ok(V::Num(N { t: a.ite(there, start, a.num(0, a.width(start))), signed: false }));
         }
         let mut total = a.zext(start, w);
         for (below, slot, v) in writes.into_iter().rev() {
@@ -1442,8 +1477,7 @@ impl<'s, 'a> Cx<'s, 'a> {
             let part = |x: T| a.ite(inside, a.zext(a.extract(val - 1, 0, x), w), a.num(0, w));
             total = a.sub(a.add(total, part(v)), part(a.select(below, slot)));
         }
-        let total = N { t: total, signed: true };
-        Ok(V::Num(total))
+        Ok(V::Num(N { t: a.ite(there, total, a.num(0, w)), signed: true }))
     }
 }
 

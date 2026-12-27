@@ -414,11 +414,21 @@ fn by_last(
 ) -> Result<Option<Vec<String>>, Trouble> {
     let x = a.var("some", Sort::Bv(w));
     let one = a.instantiate(body, &[(level, x)]);
-    let end = a.reachable(&[one]).into_iter().find_map(|t| match &*a.node(t) {
+    let below = |t: &T| match &*a.node(*t) {
         Node::Ult(y, end) if *y == x && a.ground(*end) => Some(*end),
         _ => None,
-    });
-    let Some(end) = end else { return Ok(None) };
+    };
+    // The end of the range is a condition for all that is said. Further inside there can be others, such as the
+    // length of the list that `x` is an element of.
+    let condition = |t: &T| match &*a.node(*t) {
+        Node::Not(t) => match &*a.node(*t) {
+            Node::And(v) => v.iter().find_map(below),
+            _ => below(t),
+        },
+        _ => None,
+    };
+    let range = if let Node::Or(v) = &*a.node(one) { v.iter().find_map(condition) } else { None };
+    let Some(end) = range.or_else(|| a.reachable(&[one]).iter().find_map(below)) else { return Ok(None) };
     // Whatever this is, `x` is it or is not.
     let last = a.sub(end, a.num(1, w));
     let mut others = g.hyps.clone();

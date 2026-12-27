@@ -468,7 +468,8 @@ impl<'x, 's, 'a> About<'x, 's, 'a> {
             for (name, k) in keys {
                 // Names of another type are no keys.
                 if let Ok(k) = p.cx.as_word(k, key, e.pos) {
-                    add(name, Place { slot: a.keccak(&[k, place.slot]), offset: 0, ty: (**value).clone(), ..place });
+                    let (slot, ty) = (a.keccak(&[k, place.slot]), (**value).clone());
+                    add(name, Place { slot, offset: 0, ty, ..place.clone() });
                 }
             }
         }

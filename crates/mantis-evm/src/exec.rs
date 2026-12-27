@@ -13,7 +13,7 @@ use mantis_core::Failure;
 use num_bigint::BigUint;
 
 use crate::asm::{Note, Program};
-use crate::facts::{Bounded, Facts};
+use crate::facts::{Bounded, Facts, settle};
 use crate::lang::{Diag, Fork};
 use crate::op;
 use crate::smt::{Answer, Mode, Script, Solver, script};
@@ -226,7 +226,7 @@ impl<'s, 'a> Exec<'s, 'a> {
         if mode == Mode::Open {
             all.extend(p.products);
         }
-        (script(self.a, &all, mode, values), p.approximate)
+        (script(self.a, &settle(self.a, &all), mode, values), p.approximate)
     }
 
     /// A question that leaves out what is seldom needed: what bytes beyond the end are, and, if `plain`, whatever
@@ -239,7 +239,7 @@ impl<'s, 'a> Exec<'s, 'a> {
         let mut all = p.formulas;
         all.extend(p.facts);
         all.extend(p.products);
-        script(self.a, &all, Mode::Open, false)
+        script(self.a, &settle(self.a, &all), Mode::Open, false)
     }
 
     fn explore(&mut self, start: Path, mut cut_here: bool) -> R<()> {
