@@ -17,7 +17,7 @@ fn main() {
         Some("--prompt") => prompt = args[2].clone(),
         _ => drop(std::io::stdin().read_to_string(&mut prompt)),
     }
-    assert!(prompt.contains("spec.toy") || args[0] == "draft", "this is no prompt: {prompt}");
+    assert!(prompt.contains("spec.toy") || args[0].starts_with("draft"), "this is no prompt: {prompt}");
     // Something else for each prompt.
     let n = prompt.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b.into())) % 1_000_000 + 1;
     let right = "f = (x + y) % 256";
@@ -92,6 +92,11 @@ fn main() {
             let o = Command::new(mantis).args(["-C", &root, "spec", "approve", "--hash", hash.trim()]).output();
             let o = o.expect("mantis");
             println!("=== give up: {}", String::from_utf8_lossy(&o.stderr).trim());
+        }
+        // Would rather have other code to specify.
+        "draft-code" => {
+            assert!(prompt.contains("f = (x + y) % 256"), "the code is not shown: {prompt}");
+            println!("=== file: code.toy\nf = 0\n=== end\n=== file: spec.toy\nensures result == 0\n=== end")
         }
         "draft" if prompt.contains("refused") => {
             println!("=== file: spec.toy\nparam x 0 255\nparam y 0 255\nensures result == (x + y) % 256\n=== end")

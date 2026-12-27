@@ -11,7 +11,8 @@
 //! ```
 //!
 //! The candidate is `f.toy`: one line `f = EXPRESSION`, and any number of lines `lemma EXPRESSION`, which
-//! have to hold as well. `axiom EXPRESSION` would be believed without a proof, and is forbidden.
+//! have to hold as well. `axiom EXPRESSION` would be believed without a proof, and is forbidden. If the specification
+//! has a file `code.toy`, the line `f = EXPRESSION` is there and not in the candidate.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -23,6 +24,7 @@ use mantis_core::{
 pub struct Toy;
 
 const MOST: u64 = 1 << 24;
+const GIVEN: &str = "code.toy";
 
 #[derive(Debug)]
 enum Node {
@@ -118,6 +120,7 @@ struct Spec {
     names: Vec<String>,
     ranges: Vec<(i64, i64)>,
     ensures: Vec<(String, Node)>,
+    given: Option<String>,
 }
 
 fn lines(text: &str) -> impl Iterator<Item = &str> {
@@ -126,8 +129,8 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
 
 fn spec(task: &Task) -> Result<Spec, String> {
     let text = task.spec.get("spec.toy").ok_or("there is no file spec.toy")?;
-    if task.spec.len() > 1 {
-        return Err("only spec.toy is read".into());
+    if task.spec.keys().any(|p| p != "spec.toy" && p != GIVEN) {
+        return Err(format!("only spec.toy and {GIVEN} are read"));
     }
     let (mut names, mut ranges, mut ensures) = (vec![], vec![], vec![]);
     for l in lines(text) {
@@ -153,7 +156,12 @@ fn spec(task: &Task) -> Result<Spec, String> {
         .into_iter()
         .map(|e| parse(&e, &names).map(|n| (e.clone(), n)).map_err(|w| format!("{e:?}: {w}")))
         .collect::<Result<_, _>>()?;
-    Ok(Spec { names, ranges, ensures })
+    let given = task.spec.get(GIVEN).map(|t| {
+        let e = lines(t).next().and_then(|l| l.strip_prefix("f =")).ok_or(format!("{GIVEN} has no line f = ..."))?;
+        parse(e, &names[..ranges.len()]).map_err(|w| format!("{GIVEN}: {w}"))?;
+        Ok::<_, String>(e.to_string())
+    });
+    Ok(Spec { names, ranges, ensures, given: given.transpose()? })
 }
 
 struct Code {
@@ -174,11 +182,14 @@ fn code(s: &Spec, c: &Candidate) -> Result<Code, Box<Verdict>> {
         let read = |e: &str| parse(e, inputs).map_err(|w| no(format!("{l:?}: {w}")));
         if let Some(e) = l.strip_prefix("lemma ") {
             lemmas.push((e.to_string(), read(e)?));
-        } else if let Some(e) = l.strip_prefix("f =") {
+        } else if let Some(e) = l.strip_prefix("f =").filter(|_| s.given.is_none()) {
             f = Some(read(e)?);
         } else {
             return Err(no(format!("{l:?} is neither f = nor lemma")));
         }
+    }
+    if let Some(e) = &s.given {
+        f = parse(e, inputs).ok();
     }
     Ok(Code { f: f.ok_or_else(|| no("there is no line f = ...".into()))?, lemmas })
 }
@@ -251,6 +262,10 @@ impl Backend for Toy {
 
     fn spec_guide(&self) -> String {
         "The file spec.toy has lines `param NAME FROM TO` and `ensures EXPRESSION`.".into()
+    }
+
+    fn given_code(&self) -> Option<&'static str> {
+        Some(GIVEN)
     }
 
     fn check(&self, task: &Task, c: &Candidate, limits: &Limits) -> Result<Verdict, Failure> {

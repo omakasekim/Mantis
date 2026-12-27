@@ -101,13 +101,39 @@ tokens = 1000000        # of the whole run, about 4 bytes each
     )
 }
 
+/// What a new project begins with.
+pub enum Start<'a> {
+    Empty,
+    Example(&'a Example),
+    /// Code that is there already, and the file of the specification it goes to.
+    Code(&'static str, String),
+}
+
+/// The backend that takes such a file of code, by its name.
+pub fn reads(code: &Path) -> Result<&'static str, String> {
+    match code.extension().and_then(|e| e.to_str()) {
+        Some("rs") => Ok("aeneas"),
+        Some("hex" | "bin-runtime") => Ok("evm"),
+        // The name solc gives it. Checked in place of the contract, it would only be refused later and with odd words.
+        Some("bin") => Err(format!(
+            "{} is probably the code that puts a contract on the chain. The contract itself is what solc writes with \
+             --bin-runtime. If that is what it is, say --backend evm",
+            code.display()
+        )),
+        _ => Err(format!("cannot tell by its name what {} is; say --backend", code.display())),
+    }
+}
+
 /// Makes a project in `folder`, which may exist but has no project in it yet.
-pub fn make(folder: &Path, name: &str, backend: &str, example: Option<&Example>) -> Result<(), String> {
+pub fn make(folder: &Path, name: &str, backend: &str, start: &Start) -> Result<(), String> {
     if folder.join(CONFIG).exists() {
         return Err(format!("{} is a project already", folder.display()));
     }
     let mut files = Files::new();
-    if let Some(e) = example {
+    if let Start::Code(at, text) = start {
+        files.insert(format!("spec/{at}"), text.clone());
+    }
+    if let Start::Example(e) = start {
         for (from, to) in [("spec", "spec"), ("good", "candidate")] {
             for (p, t) in e.folders.get(from).into_iter().flatten() {
                 files.insert(format!("{to}/{p}"), t.clone());
@@ -121,7 +147,7 @@ pub fn make(folder: &Path, name: &str, backend: &str, example: Option<&Example>)
         return Err(format!("{} is there already and would be overwritten", folder.join(p).display()));
     }
     write_tree(folder, &files)?;
-    if example.is_none() {
+    if matches!(start, Start::Empty) {
         std::fs::create_dir_all(folder.join("spec")).map_err(|e| format!("{}: {e}", folder.display()))?;
     }
     let ignore = folder.join(".gitignore");
@@ -140,11 +166,11 @@ mod tests {
     #[test]
     fn a_new_project_opens() {
         let d = tempfile::tempdir().unwrap();
-        make(d.path(), "it's \"mine\"\n", "lean", None).unwrap();
+        make(d.path(), "it's \"mine\"\n", "lean", &Start::Empty).unwrap();
         let p = Project::open(d.path()).unwrap();
         assert_eq!(p.config.task.name, "it's \"mine\"\n");
         assert_eq!(p.config.limits.retries, 12);
-        assert!(make(d.path(), "x", "lean", None).unwrap_err().contains("already"));
+        assert!(make(d.path(), "x", "lean", &Start::Empty).unwrap_err().contains("already"));
         // What the comments offer works when somebody removes the marks.
         let text = config("t", "evm").replace("# [[agent]]", "[[agent]]").replace("# name =", "name =");
         let text =
@@ -166,9 +192,18 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert_eq!((all[0].name, all[0].about, all[0].folders.len()), ("a", "First.", 3));
         let d = tempfile::tempdir().unwrap();
-        make(d.path(), "a", "evm", Some(&all[0])).unwrap();
+        make(d.path(), "a", "evm", &Start::Example(&all[0])).unwrap();
         assert_eq!(std::fs::read_to_string(d.path().join("candidate/src/x.asm")).unwrap(), "x");
         assert!(d.path().join("wrong-1/x.asm").exists());
+    }
+
+    #[test]
+    fn code_is_told_by_its_name() {
+        for (name, backend) in [("a/search.rs", "aeneas"), ("Token.bin-runtime", "evm"), ("x.hex", "evm")] {
+            assert_eq!(reads(Path::new(name)).unwrap(), backend);
+        }
+        assert!(reads(Path::new("Token.bin")).unwrap_err().contains("--bin-runtime"));
+        assert!(reads(Path::new("Makefile")).unwrap_err().contains("--backend"));
     }
 
     #[test]

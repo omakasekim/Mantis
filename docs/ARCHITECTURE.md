@@ -25,8 +25,9 @@ state of a run is what the events add up to, and the same function builds it whi
 there is nothing that a crash could leave half done: an event is written or it is not. A line that was cut off at the end is
 dropped, and the step is done again. What costs money, an answer that has arrived, is on disk before it is looked at.
 
-One program has a run at a time (a file lock). Agents that a killed Mantis has left behind are ended at resume, if process id
-and start time are still the same.
+One program has a run at a time (a file lock). Agents and checkers end with Mantis, however it ends: they are in a process
+group with a guard (`Guard` in `mantis-run`) that kills the group when the pipe to Mantis closes. An agent that got away all
+the same is ended at resume, if process id and start time are still those in the log.
 
 ## Adding a backend
 
@@ -38,6 +39,8 @@ trait; the most important ones:
 - An error of the checker, not of the candidate, is a `Failure`. It must not look like "not proved".
 - The specification comes from the task alone. A candidate must not be able to change what its words mean.
 - Everything that is trusted is listed, with version and hash.
+- If the backend can take code that is there already, `given_code` names its file in the specification. The candidate must
+  then not be able to put other code in its place.
 
 Add examples to `examples/NAME/`: a folder with `ABOUT.txt`, `spec`, `good`, and at least one `wrong-*`. They are built into
 the program for `mantis init`, and `crates/mantis/tests/examples.rs` runs all of them with the real checker.

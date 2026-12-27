@@ -143,7 +143,10 @@ struct InitArgs {
     /// Begin with this example (see --list)
     #[arg(long, value_name = "NAME")]
     example: Option<String>,
-    /// Begin empty, for this backend
+    /// Begin with code that is there already and stays as it is: Rust, or EVM bytecode in hexadecimal digits
+    #[arg(long, value_name = "FILE", conflicts_with = "example")]
+    code: Option<PathBuf>,
+    /// Begin empty, or with that code, for this backend
     #[arg(long, conflicts_with = "example")]
     backend: Option<String>,
     /// The name of the task (default: that of the example, or of the folder)
@@ -479,7 +482,10 @@ fn make(here: &Path, a: InitArgs, tools: &Tools) -> Result<u8, String> {
         }
         return Ok(YES);
     }
-    let folder = here.join(a.folder.ok_or("give the name of the new folder, or --list to see the examples")?);
+    let folder = here.join(a.folder.as_ref().ok_or("give the name of the new folder, or --list to see the examples")?);
+    if let Some(code) = &a.code {
+        return make_with_code(&folder, code, &a, tools);
+    }
     let example = match (&a.example, &a.backend) {
         (_, Some(b)) => {
             tools.backend(b)?;
@@ -508,7 +514,7 @@ fn make(here: &Path, a: InitArgs, tools: &Tools) -> Result<u8, String> {
         Some(e) => e.name.to_string(),
         None => folder.file_name().map_or("task".into(), |n| n.to_string_lossy().into_owned()),
     });
-    init::make(&folder, &name, &backend, example)?;
+    init::make(&folder, &name, &backend, &example.map_or(init::Start::Empty, init::Start::Example))?;
     let shown = folder.strip_prefix(".").unwrap_or(&folder).display().to_string();
     match example {
         Some(e) => {
@@ -534,6 +540,29 @@ fn make(here: &Path, a: InitArgs, tools: &Tools) -> Result<u8, String> {
              mantis spec approve\n"
         )),
     }
+    Ok(YES)
+}
+
+/// The way in for somebody who has the code already.
+fn make_with_code(folder: &Path, code: &Path, a: &InitArgs, tools: &Tools) -> Result<u8, String> {
+    let backend = match &a.backend {
+        Some(b) => b.clone(),
+        None => init::reads(code)?.to_string(),
+    };
+    let at = tools
+        .backend(&backend)?
+        .given_code()
+        .ok_or_else(|| format!("{backend} takes no code that is there already; its candidates bring the code"))?;
+    let text = read_text(code, 1024 * 1024)?;
+    let name = a.name.clone().or_else(|| Some(folder.file_name()?.to_string_lossy().into_owned()));
+    init::make(folder, &name.unwrap_or("task".into()), &backend, &init::Start::Code(at, text))?;
+    let shown = folder.strip_prefix(".").unwrap_or(folder).display().to_string();
+    out(&format!(
+        "Made {shown}. The code is in {shown}/spec/{at}, a part of the specification: nobody changes it, and only the proof \
+         is asked for.\n\nNext:\n  cd {shown}\n  mantis spec guide      how a specification for {backend} is written\n  \
+         write it into the folder spec, or name an agent in mantis.toml and use `mantis spec draft`\n  mantis spec check\n  \
+         mantis spec approve\n"
+    ));
     Ok(YES)
 }
 
@@ -652,7 +681,12 @@ fn spec(here: &Path, c: SpecCommand, tools: &Tools) -> Result<u8, String> {
                 }
             }
             let warn = |w: &str| eprintln!("{}", clean(w));
-            let d = draft::draft(&p, tools.backend(&p.config.task.backend)?, &wish, &files, &stop, &warn)?;
+            let backend = tools.backend(&p.config.task.backend)?;
+            let given = match backend.given_code().filter(|n| p.spec_dir().join(n).exists()) {
+                Some(n) => Some((n, read_text(&p.spec_dir().join(n), 1024 * 1024)?)),
+                None => None,
+            };
+            let d = draft::draft(&p, backend, &wish, &files, given, &stop, &warn)?;
             let to = p.state().join("draft");
             if to.exists() {
                 std::fs::remove_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;

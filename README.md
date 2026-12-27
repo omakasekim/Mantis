@@ -16,7 +16,8 @@ macOS and Linux. No account, no telemetry; nothing goes over the network but wha
 
 [How it works](#how-it-works) · [What it can check](#what-it-can-check) · [Install](#install) ·
 [The first proof](#the-first-proof) · [Let agents do it](#let-agents-do-it) ·
-[Give it to somebody else](#give-it-to-somebody-else) · [Documents](#documents) · [License](#license)
+[Code that you already have](#code-that-you-already-have) · [Give it to somebody else](#give-it-to-somebody-else) ·
+[Documents](#documents) · [License](#license)
 
 ## How it works
 
@@ -213,6 +214,21 @@ approved it. [What a real model has made of it](docs/AGENTS.md#tried-with-a-real
 
 To work from inside an agent instead, add `mantis mcp` to its MCP servers. It can then check files, look at goals and try
 tactics by itself: [docs/AGENTS.md](docs/AGENTS.md).
+
+## Code that you already have
+
+It does not have to be written anew. Name the file, and it becomes a part of the specification: it stays as it is, and only the
+proof is asked for.
+
+```sh
+mantis init search --code search.rs                 # Rust, through Aeneas
+mantis init token --code Token.bin-runtime          # EVM bytecode, from solc --bin-runtime or from the chain
+cd token
+mantis spec draft --from Token.sol "Points that only the issuer hands out. Passing them on never changes their sum."
+```
+
+If the code is right, you get a proof about exactly this code. If it is wrong, no agent can prove it, and for bytecode you see
+an input on which it fails.
 
 ## Give it to somebody else
 

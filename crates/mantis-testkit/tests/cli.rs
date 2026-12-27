@@ -106,6 +106,30 @@ fn an_empty_project() {
 }
 
 #[test]
+fn a_project_for_code_that_is_there() {
+    let d = tempfile::tempdir().unwrap();
+    let run =
+        |args: &[&str]| output(Command::new(MANTIS).args(args).current_dir(d.path()).env("MANTIS_HOME", d.path()));
+    std::fs::write(d.path().join("mine.toy"), "f = (x + y) % 256\n").unwrap();
+    run(&["init", "p", "--code", "mine.toy"]).is(2).says("say --backend");
+    run(&["init", "p", "--code", "none.toy", "--backend", "toy"]).is(2).says("none.toy");
+    run(&["init", "p", "--code", "mine.toy", "--backend", "toy"]).is(0).says("p/spec/code.toy");
+    let p = d.path().join("p");
+    std::fs::write(p.join("spec/spec.toy"), SPEC).unwrap();
+    let hash = run(&["-C", "p", "spec", "hash"]).is(0).out;
+    run(&["-C", "p", "spec", "approve", "--hash", hash.trim()]).is(0);
+    // The proof alone is asked for, and another code does not get in, by either door.
+    std::fs::create_dir(p.join("candidate")).unwrap();
+    std::fs::write(p.join("candidate/f.toy"), "lemma x + y >= 0\n").unwrap();
+    run(&["-C", "p", "check"]).is(0).says("Proved");
+    std::fs::write(p.join("candidate/f.toy"), "f = 0\n").unwrap();
+    run(&["-C", "p", "check"]).is(1);
+    std::fs::write(p.join("candidate/f.toy"), "lemma x >= 0\n").unwrap();
+    std::fs::write(p.join("candidate/code.toy"), "f = 0\n").unwrap();
+    run(&["-C", "p", "check"]).is(3).says("its own version of code.toy");
+}
+
+#[test]
 fn lemmas() {
     let p = Project::new("");
     std::fs::write(p.path("p/idiom.txt"), "a % 256 < 256").unwrap();

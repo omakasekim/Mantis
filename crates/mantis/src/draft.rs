@@ -26,6 +26,7 @@ pub fn draft(
     backend: &dyn Backend,
     wish: &str,
     sources: &Files,
+    given: Option<(&str, String)>,
     stop: &AtomicBool,
     warn: &(dyn Fn(&str) + Sync),
 ) -> Result<Draft, String> {
@@ -37,7 +38,8 @@ pub fn draft(
     let t = &project.config.task;
     let mut last: Option<(Files, String)> = None;
     for n in 1..=TRIES {
-        let text = prompt::draft(backend, &t.name, wish, sources, last.as_ref().map(|(f, w)| (f, w.as_str())));
+        let text =
+            prompt::draft(backend, &t.name, wish, sources, given.as_ref(), last.as_ref().map(|(f, w)| (f, w.as_str())));
         let task =
             |spec: Files| Task { name: t.name.clone(), backend: t.backend.clone(), spec, notes: t.notes.clone() };
         let text = prompt::wrap(agent.format, "draft", &task(Files::new()), 0, n, text);
@@ -49,7 +51,11 @@ pub fn draft(
         let why = match read {
             Err(why) => format!("The answer could not be read: {why}"),
             Ok(a) if a.files.is_empty() => "There is no file in the answer.".into(),
-            Ok(a) => {
+            Ok(a) if given.as_ref().is_some_and(|(n, t)| a.files.get(*n).is_some_and(|x| x != t)) => {
+                "The code is given and stays as it is. Leave its file out.".into()
+            }
+            Ok(mut a) => {
+                a.files.extend(given.iter().map(|(n, t)| (n.to_string(), t.clone())));
                 let work = verify::folder().map_err(|f| f.0)?;
                 let limits = Limits { time: l.check_time, memory_mb: l.check_memory_mb, work: work.path().into() };
                 let task = task(a.files);

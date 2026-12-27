@@ -236,7 +236,14 @@ pub fn wrap(format: Format, kind: &'static str, task: &Task, branch: usize, atte
 }
 
 /// For an agent that drafts a specification from a description in plain words.
-pub fn draft(backend: &dyn Backend, name: &str, wish: &str, sources: &Files, last: Option<(&Files, &str)>) -> String {
+pub fn draft(
+    backend: &dyn Backend,
+    name: &str,
+    wish: &str,
+    sources: &Files,
+    given: Option<&(&str, String)>,
+    last: Option<(&Files, &str)>,
+) -> String {
     let mut s = format!(
         "You draft a formal specification. Everything you need is in this text. Do not run commands and do not write files: only \
          what you print is read. A person will read it, change it and approve it, and from then on code is \
@@ -249,6 +256,19 @@ pub fn draft(backend: &dyn Backend, name: &str, wish: &str, sources: &Files, las
         wish.trim(),
         backend.spec_guide().trim()
     );
+    if let Some((n, text)) = given {
+        s.push_str(&format!(
+            "\n# The code that is there\n\nThe specification is about code that exists and will not be changed. It is {n}, and \
+             a part of the specification: do not send it. It may be wrong. Specify what is wanted, for these functions with \
+             these types, and not what the code happens to do.\n\n"
+        ));
+        // Nobody reads bytecode in digits; its source comes with the other sources, if at all.
+        if text.trim_start_matches("0x").trim().bytes().all(|b| b.is_ascii_hexdigit() || b.is_ascii_whitespace()) {
+            s.push_str("It is bytecode and not shown here.\n");
+        } else {
+            s.push_str(&fenced(&Files::from([(n.to_string(), clip(text, 60_000).to_string())])));
+        }
+    }
     if !sources.is_empty() {
         s.push_str("\n# Existing sources\n\nTheir behaviour may be wrong: specify what is wanted.\n\n");
         s.push_str(&fenced(sources));
