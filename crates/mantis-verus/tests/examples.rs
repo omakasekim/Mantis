@@ -7,6 +7,9 @@ use mantis_core::{Backend, Candidate, Verdict};
 
 #[test]
 fn the_examples_come_out_as_they_say() {
+    if missing() {
+        return;
+    }
     let mut names: Vec<_> = std::fs::read_dir(examples()).unwrap().map(|e| e.unwrap().path()).collect();
     names.sort();
     assert!(!names.is_empty());

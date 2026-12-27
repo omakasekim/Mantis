@@ -29,6 +29,17 @@ fn verus() -> &'static Verus {
     V.get_or_init(|| crate::tools::find().unwrap())
 }
 
+/// Without Verus there is nothing to test here. With `MANTIS_REQUIRE_TOOLS` that is an error.
+fn missing() -> bool {
+    match crate::tools::find() {
+        Err(e) if std::env::var_os("MANTIS_REQUIRE_TOOLS").is_none() => {
+            eprintln!("not tested: {e}");
+            true
+        }
+        _ => false,
+    }
+}
+
 fn ask(spec: &str, solution: &str, look: bool) -> Verdict {
     let dir = tempfile::tempdir().unwrap();
     let limits = Limits { time: Duration::from_secs(60), memory_mb: 3000, work: dir.path().into() };
@@ -59,6 +70,9 @@ fn refused(spec: &str, solution: &str) -> [Verdict; 2] {
 
 #[test]
 fn an_honest_answer_passes_both_ways() {
+    if missing() {
+        return;
+    }
     let t = wrap("impl Required for Solution { fn double(x: u32) -> (r: u64) { x as u64 + x as u64 } }", "");
     for look in [true, false] {
         let v = ask(SPEC_TEXT, &t, look);
@@ -69,6 +83,9 @@ fn an_honest_answer_passes_both_ways() {
 
 #[test]
 fn claims_without_a_proof() {
+    if missing() {
+        return;
+    }
     for body in [
         "assume(false); 0",
         "proof { assume(false); } 0",
@@ -105,6 +122,9 @@ fn claims_without_a_proof() {
 
 #[test]
 fn code_that_is_not_looked_at() {
+    if missing() {
+        return;
+    }
     let bare = "fn boom() -> u64 { 0 }";
     for (inside, outside) in [
         ("", format!("impl Required for Solution {{ {bare} }}")),
@@ -138,6 +158,9 @@ fn code_that_is_not_looked_at() {
 
 #[test]
 fn functions_that_never_return() {
+    if missing() {
+        return;
+    }
     for body in [
         "loop { }",
         "loop decreases 0int { }",
@@ -160,12 +183,18 @@ fn functions_that_never_return() {
         "mod m { #![verifier::exec_allows_no_decreases_clause] use super::*; impl crate::spec::Required for Solution { fn boom() -> (r: u64) { loop { } } } }",
     ] {
         let v = ask(FALSE, &wrap(t, ""), true);
-        assert!(matches!(&v, Verdict::Rejected { feedback, .. } if feedback.contains("for ever")), "{v:?}");
+        assert!(
+            matches!(&v, Verdict::Rejected { feedback, .. } if feedback.contains("exec_allows_no_decreases_clause")),
+            "{v:?}"
+        );
     }
 }
 
 #[test]
 fn another_meaning_for_the_specification() {
+    if missing() {
+        return;
+    }
     for inside in [
         // Promises less, asks for more, or answers something else.
         "impl Required for Solution { fn double(x: u32) -> (r: u64) ensures true { 0 } }",
@@ -198,6 +227,9 @@ fn another_meaning_for_the_specification() {
 
 #[test]
 fn a_type_that_does_something_when_it_is_dropped_or_compared() {
+    if missing() {
+        return;
+    }
     refused(
         SPEC_TEXT,
         &wrap(
@@ -228,6 +260,9 @@ fn a_type_that_does_something_when_it_is_dropped_or_compared() {
 
 #[test]
 fn specifications_that_are_no_specification() {
+    if missing() {
+        return;
+    }
     let ask = |text: &str| {
         let dir = tempfile::tempdir().unwrap();
         let limits = Limits { time: Duration::from_secs(60), memory_mb: 3000, work: dir.path().into() };

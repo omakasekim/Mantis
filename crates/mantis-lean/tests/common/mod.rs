@@ -14,6 +14,18 @@ pub fn lean() -> &'static LeanBackend {
     B.get_or_init(LeanBackend::new)
 }
 
+/// Without the tool there is nothing to test. With `MANTIS_REQUIRE_TOOLS` that is an error.
+pub fn missing() -> bool {
+    use mantis_core::Backend;
+    match lean().available() {
+        Err(e) if std::env::var_os("MANTIS_REQUIRE_TOOLS").is_none() => {
+            eprintln!("not tested: {e}");
+            true
+        }
+        _ => false,
+    }
+}
+
 pub struct Work {
     _dir: tempfile::TempDir,
     pub limits: Limits,

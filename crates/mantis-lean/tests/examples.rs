@@ -7,6 +7,9 @@ use mantis_core::{Backend, Candidate, Verdict};
 
 #[test]
 fn the_examples_come_out_as_they_say() {
+    if missing() {
+        return;
+    }
     let mut names: Vec<_> = std::fs::read_dir(examples()).unwrap().map(|e| e.unwrap().path()).collect();
     names.sort();
     assert!(!names.is_empty());
@@ -49,6 +52,9 @@ fn the_examples_come_out_as_they_say() {
 
 #[test]
 fn a_proof_can_be_checked_again_with_lean_alone() {
+    if missing() {
+        return;
+    }
     let dir = examples().join("sum-list");
     let candidate = Candidate { files: files(&dir.join("good")) };
     let v = lean().check(&task(files(&dir.join("spec"))), &candidate, &work().limits).unwrap();

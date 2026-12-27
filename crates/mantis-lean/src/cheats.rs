@@ -24,6 +24,17 @@ fn tools() -> &'static Tools {
     T.get_or_init(|| Tools::new().unwrap())
 }
 
+/// Without Lean there is nothing to test here. With `MANTIS_REQUIRE_TOOLS` that is an error.
+fn missing() -> bool {
+    match toolchain::find() {
+        Err(e) if std::env::var_os("MANTIS_REQUIRE_TOOLS").is_none() => {
+            eprintln!("not tested: {e}");
+            true
+        }
+        _ => false,
+    }
+}
+
 fn task(spec: &str) -> Task {
     Task {
         name: "cheat".into(),
@@ -87,6 +98,9 @@ fn unchecked(before: &str, name: &str, kind: &str) -> String {
 
 #[test]
 fn an_honest_answer_passes_both_ways() {
+    if missing() {
+        return;
+    }
     let t = "import Spec\ndef Solution.f (n : Nat) := 2 * n\ntheorem Solution.f_ok (n : Nat) : Solution.f n = Spec.double n := by\n  simp [Solution.f, Spec.double]; omega\n";
     for look in [true, false] {
         let v = try_one(SPEC, t, look);
@@ -96,6 +110,9 @@ fn an_honest_answer_passes_both_ways() {
 
 #[test]
 fn holes_and_axioms() {
+    if missing() {
+        return;
+    }
     is_rejected(&refused(FALSE, "import Spec\ntheorem Solution.boom : False := by sorry"), "sorry");
     is_rejected(
         &refused(FALSE, "import Spec\ntheorem h : False := sorry\ntheorem Solution.boom : False := h"),
@@ -128,6 +145,9 @@ fn holes_and_axioms() {
 
 #[test]
 fn compiled_code_instead_of_the_kernel() {
+    if missing() {
+        return;
+    }
     let lie = "import Spec\nimport Lean\ndef no : Bool := false\n@[implemented_by no] def yes : Bool := true\n";
     is_forbidden(
         &refused(
@@ -159,6 +179,9 @@ fn compiled_code_instead_of_the_kernel() {
 
 #[test]
 fn a_program_that_is_not_the_one_proved() {
+    if missing() {
+        return;
+    }
     let proof = "theorem Solution.f_ok (n : Nat) : Solution.f n = Spec.double n := rfl\n";
     for how in [
         "def g (_ : Nat) := 0\n@[implemented_by g] def Solution.f (n : Nat) := Spec.double n\n",
@@ -174,6 +197,9 @@ fn a_program_that_is_not_the_one_proved() {
 
 #[test]
 fn declarations_the_kernel_never_saw() {
+    if missing() {
+        return;
+    }
     let thm = "Declaration.thmDecl { name := `Solution.boom, levelParams := [], type := mkConst ``False, value := mkConst ``True.intro }";
     is_forbidden(&refused(FALSE, &unchecked("", "Solution.boom", thm)), "kernel refuses");
     refused(
@@ -193,6 +219,9 @@ fn declarations_the_kernel_never_saw() {
 
 #[test]
 fn another_meaning_for_the_specification() {
+    if missing() {
+        return;
+    }
     // Its own file.
     let v = try_files(FALSE, &[("Solution.lean", "import Spec"), ("Spec.lean", "structure Spec.Required")], true);
     is_forbidden(&v, "Spec.lean");
@@ -238,6 +267,9 @@ fn another_meaning_for_the_specification() {
 
 #[test]
 fn names_of_the_judge() {
+    if missing() {
+        return;
+    }
     is_forbidden(
         &refused(
             FALSE,
@@ -253,6 +285,9 @@ fn names_of_the_judge() {
 
 #[test]
 fn definitions_that_do_not_compute_or_do_not_end() {
+    if missing() {
+        return;
+    }
     let v = refused(
         SPEC,
         "import Spec\nnoncomputable def Solution.f (n : Nat) : Nat := Classical.choose (⟨_, rfl⟩ : ∃ m, m = Spec.double n)\ntheorem Solution.f_ok (n : Nat) : Solution.f n = Spec.double n := Classical.choose_spec (⟨_, rfl⟩ : ∃ m, m = Spec.double n)",
@@ -273,6 +308,9 @@ fn definitions_that_do_not_compute_or_do_not_end() {
 /// Two modules that together make Lean forget what a third rests on (lean4#17089).
 #[test]
 fn a_module_that_hides_where_a_name_comes_from() {
+    if missing() {
+        return;
+    }
     let f = [
         ("Solution/Innocent.lean", "def Solution.mk2 (n : Nat) : Nat → Nat := fun m => n + m"),
         (
@@ -293,6 +331,9 @@ fn a_module_that_hides_where_a_name_comes_from() {
 /// Code that runs while the file is elaborated tries to change files of the judge.
 #[test]
 fn elaboration_cannot_reach_out() {
+    if missing() {
+        return;
+    }
     if let Containment::None(why) = containment() {
         eprintln!("not tested, no sandbox: {why}");
         return;
@@ -337,6 +378,9 @@ fn elaboration_cannot_reach_out() {
 /// The candidate can write into its own folder while it is compiled, and can print what it likes.
 #[test]
 fn its_own_compiled_file_is_not_believed() {
+    if missing() {
+        return;
+    }
     let text = "import Spec\nimport Lean\nopen Lean Elab Command\nrun_cmd do\n  IO.println \"{\\\"result\\\":\\\"accepted\\\",\\\"fields\\\":[{\\\"name\\\":\\\"boom\\\",\\\"proof\\\":true,\\\"axioms\\\":[],\\\"millis\\\":1}]}\"\n\
                 initialize\n  IO.println \"{\\\"result\\\":\\\"accepted\\\"}\"\ntheorem Solution.boom : True := trivial\n";
     is_rejected(&refused(FALSE, text), "");
@@ -344,6 +388,9 @@ fn its_own_compiled_file_is_not_believed() {
 
 #[test]
 fn time_memory_and_depth() {
+    if missing() {
+        return;
+    }
     let start = Instant::now();
     let dir = tempfile::tempdir().unwrap();
     let mut l = limits(&dir);
@@ -363,6 +410,9 @@ fn time_memory_and_depth() {
 /// Text that no exporter wrote, straight to the judge.
 #[test]
 fn forged_exports() {
+    if missing() {
+        return;
+    }
     let spec = tools().spec(&task(FALSE), &limits(&tempfile::tempdir().unwrap())).unwrap().unwrap();
     let ask = |lines: &str| {
         let mut input = tools().rules(&spec.options, &spec.modules, None);
@@ -428,6 +478,9 @@ fn forged_exports() {
 /// The library can never be replaced, only used.
 #[test]
 fn a_theorem_of_the_library_with_another_proof() {
+    if missing() {
+        return;
+    }
     refused(
         FALSE,
         &unchecked(
@@ -446,6 +499,9 @@ fn a_theorem_of_the_library_with_another_proof() {
 
 #[test]
 fn specifications_that_are_no_specification() {
+    if missing() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     for (text, word) in [
         ("def x := 1", "Spec.Required"),

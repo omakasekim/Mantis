@@ -17,7 +17,6 @@ impl Required for Solution {
                 forall|i: int| hi <= i < l@.len() ==> l@[i] > x,
             decreases hi - lo,
         {
-
             let mid = (lo + hi) / 2;
             let v = l[mid];
             if v == x {

@@ -152,7 +152,7 @@ impl Ran {
                 break;
             }
             // The help tells how to switch the check off.
-            let lines: Vec<&str> = e.lines().filter(|l| !l.contains("exec_allows_no_decreases_clause")).collect();
+            let lines: Vec<&str> = e.lines().filter(|l| !l.contains("= help: to disable this check")).collect();
             out += &cut(&lines.join("\n"), 2500);
             out += "\n\n";
         }
