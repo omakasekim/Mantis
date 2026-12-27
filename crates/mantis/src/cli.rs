@@ -144,7 +144,7 @@ struct InitArgs {
     /// Begin with this example (see --list)
     #[arg(long, value_name = "NAME")]
     example: Option<String>,
-    /// Begin with code that is there already and stays as it is: Rust, or EVM bytecode in hexadecimal digits
+    /// Begin with code that is there already and stays as it is: EVM bytecode in hexadecimal digits
     #[arg(long, value_name = "FILE", conflicts_with = "example")]
     code: Option<PathBuf>,
     /// Begin empty, or with that code, for this backend

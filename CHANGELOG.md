@@ -11,7 +11,7 @@ First version.
   into Lean (`aeneas`).
 - What Aeneas and Verus say about Rust's library is compared with Rust, in 13,493 and in 9,686 calls. With Aeneas a program may
   use only what agreed.
-- `mantis init --code`: a proof about code that is there already, bytecode or Rust, and stays as it is.
+- `mantis init --code`: a proof about EVM bytecode that is there already and stays as it is.
 - `mantis prove`: agents that work side by side, with limits, a complete transcript, and runs that go on after a crash.
 - `mantis bundle` and `mantis recheck`: proofs that somebody else can check without trusting whoever made them.
 - An MCP server for agents, a store for lemmas, reports in Markdown, JSON and HTML.

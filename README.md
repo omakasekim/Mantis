@@ -11,7 +11,7 @@ agent, you do not have to read.
 - **Nobody has to believe you.** A proof is packed with everything that is needed to check it again. Each result names its
   axioms, what it trusts with version and hash, and what the claim leaves out.
 
-New code is written together with its proof. Code that is there already can be proved as it is: [an ERC-20
+New code is written together with its proof. EVM bytecode that is there already can be proved as it is: [an ERC-20
 token](#code-that-you-already-have), as the Solidity compiler has made it, takes half a minute, and no agent has to write a proof.
 
 It works with every agent that takes a prompt and prints an answer, and as an MCP server with the agent you already use. For
@@ -221,8 +221,8 @@ tactics by itself: [docs/AGENTS.md](docs/AGENTS.md).
 
 ## Code that you already have
 
-It does not have to be written anew. Name the file, and it becomes a part of the specification: it stays as it is, and only the
-proof is asked for. Here is an ERC-20 token, as the Solidity compiler has made it:
+EVM bytecode does not have to be written anew. Name the file, and it becomes a part of the specification: it stays as it is, and
+only the proof is asked for. Here is an ERC-20 token, as the Solidity compiler has made it:
 
 ```sh
 solc --optimize --bin-runtime -o . Coin.sol
@@ -241,13 +241,15 @@ $ mantis check
 …
 ```
 
-No agent wrote a proof here, because code without loops mostly needs nothing beside it. Loops need invariants, and Rust
-(`mantis init search --code search.rs`) needs a proof in Lean: `mantis prove` asks an agent for them. If the code is wrong, no agent
-can prove it. For bytecode you then usually get an input on which it was seen to fail.
+No agent wrote a proof here, because code without loops mostly needs nothing beside it. Loops need invariants, and
+`mantis prove` asks an agent for them. If the code is wrong, no agent can prove it, and you usually get an input on which it was
+seen to fail.
 
 `mantis init coin --example evm/erc20` has this token with its specification, and three versions that are refused. In one of them
 the owner has a function that nobody is told of, to take what others hold. The specification ends with `otherwise reverts`, so the
 check finds a call that gets there.
+
+Rust cannot be taken as it is: with `verus` and `aeneas` the agent writes the program together with its proof.
 
 ## Give it to somebody else
 

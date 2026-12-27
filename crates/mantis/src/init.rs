@@ -120,8 +120,12 @@ pub enum Start<'a> {
 /// The backend that takes such a file of code, by its name.
 pub fn reads(code: &Path) -> Result<&'static str, String> {
     match code.extension().and_then(|e| e.to_str()) {
-        Some("rs") => Ok("aeneas"),
         Some("hex" | "bin-runtime") => Ok("evm"),
+        Some("rs") => Err(format!(
+            "{0} is Rust, and only EVM bytecode can be taken as it is. With --backend aeneas, and without --code, an agent \
+             writes the program with its proof, and `mantis spec draft --from {0}` has a specification drafted from yours",
+            code.display()
+        )),
         // The name solc gives it. Checked in place of the contract, it would only be refused later and with odd words.
         Some("bin") => Err(format!(
             "{} is probably the code that puts a contract on the chain. The contract itself is what solc writes with \
@@ -210,9 +214,10 @@ mod tests {
 
     #[test]
     fn code_is_told_by_its_name() {
-        for (name, backend) in [("a/search.rs", "aeneas"), ("Token.bin-runtime", "evm"), ("x.hex", "evm")] {
-            assert_eq!(reads(Path::new(name)).unwrap(), backend);
+        for name in ["a/Token.bin-runtime", "x.hex"] {
+            assert_eq!(reads(Path::new(name)).unwrap(), "evm");
         }
+        assert!(reads(Path::new("a/search.rs")).unwrap_err().contains("--backend aeneas, and without --code"));
         assert!(reads(Path::new("Token.bin")).unwrap_err().contains("--bin-runtime"));
         assert!(reads(Path::new("Makefile")).unwrap_err().contains("--backend"));
     }
