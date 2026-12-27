@@ -1,16 +1,17 @@
 //! The specification and the candidate as files, and the answer in the words of `mantis-core`.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mantis_core::{Backend, Candidate, Counterexample, Failure, Limits, Obligation, Outcome, Proof, Task, Trusted};
 use mantis_core::{Verdict, sha256};
 
+use crate::about::about_part;
 use crate::asm::{Bad, Program, assemble, attach, disassemble, parse_hex};
 use crate::facts::HASH_GAP_BITS;
 use crate::fuzz::fuzz_part;
 use crate::lang::{Block, Call, Diag, File, Kind, parse};
-use crate::smt::{Answer, Mode, Solver, find, script};
+use crate::smt::{Solver, find};
 use crate::spec::mentions;
 use crate::verify::{Report, Trouble, check_block, title, with_part, with_stack};
 
@@ -295,14 +296,18 @@ impl Evm {
             return Ok(Verdict::Rejected { obligations, feedback });
         }
         // Somebody who knows nothing of our terms gets the last word.
+        let mut untried = vec![];
         for (block, _) in &all {
-            let tried = with_part(&read.file, block, |p| fuzz_part(p, &program.code, SELF_TEST, 1))
+            let tried = with_part(&read.file, block, |p| fuzz_part(p, &program.code, SELF_TEST, 1, limits.time))
                 .map_err(|d| Failure(d.show(&read.name, &read.text)))?;
             if let Some((c, _)) = tried.found {
                 return Err(Failure(format!(
                     "Mantis contradicts itself: everything was proved, but a run in revm fails. Do not use the result, and report this. {}: {:?}",
                     c.explanation, c.values
                 )));
+            }
+            if tried.counted == 0 {
+                untried.push(title(block));
             }
         }
         let hashes = all.iter().any(|(_, r)| r.uses_hashes);
@@ -314,6 +319,11 @@ impl Evm {
                     title(b)
                 ));
             }
+        }
+        for name in untried {
+            assumptions.push(format!(
+                "For {name} no call could be made up that surely meets everything required, so this part of the proof was not compared with runs in revm."
+            ));
         }
         let mut evidence = evidence(&all, &program, &read);
         let mut obligations = vec![];
@@ -422,14 +432,14 @@ impl Backend for Evm {
         };
         let solver = solver(limits)?;
         with_stack(|| {
-            let mut warnings = vec![];
-            for b in &read.file.blocks {
-                let r = with_part(&read.file, b, |p| Ok(about_part(p, &solver)));
+            let (mut warnings, start) = (vec![], Instant::now());
+            for (n, b) in read.file.blocks.iter().enumerate() {
+                let time = limits.time.saturating_sub(start.elapsed());
+                let r = with_part(&read.file, b, |p| Ok(about_part(p, &solver, n == 0, time)));
                 match r {
                     Ok(Ok(Ok(w))) => warnings.extend(w),
-                    Ok(Ok(Err(e))) => return Ok(Err(e)),
                     Ok(Err(f)) => return Err(f),
-                    Err(d) => return Ok(Err(d.show(&read.name, &read.text))),
+                    Ok(Ok(Err(d))) | Err(d) => return Ok(Err(d.show(&read.name, &read.text))),
                 }
             }
             if !read.file.blocks.iter().any(|b| matches!(b.call, Call::Otherwise | Call::Entry)) {
@@ -478,7 +488,7 @@ impl Backend for Evm {
         candidate: &Candidate,
         runs: u64,
         seed: u64,
-        _limits: &Limits,
+        limits: &Limits,
     ) -> Result<Option<Counterexample>, Failure> {
         with_stack(|| {
             let read = read_spec(task).map_err(|e| Failure(format!("the specification cannot be used: {e}")))?;
@@ -488,92 +498,26 @@ impl Backend for Evm {
                     return Err(Failure(format!("the candidate cannot be run: {w}")));
                 }
             };
-            let each = runs.div_ceil(read.file.blocks.len().max(1) as u64);
+            let parts = read.file.blocks.len() as u64;
+            let (each, start) = (runs.div_ceil(parts.max(1)), Instant::now());
             let mut counted = 0;
-            for b in &read.file.blocks {
+            for (n, b) in read.file.blocks.iter().enumerate() {
                 let show = |d: Diag| Failure(d.show(&read.name, &read.text));
-                let t = with_part(&read.file, b, |p| fuzz_part(p, &program.code, each, seed)).map_err(show)?;
+                // What one part does not use of its time is for the others.
+                let time = limits.time.saturating_sub(start.elapsed()) / (parts as u32 - n as u32);
+                let t = with_part(&read.file, b, |p| fuzz_part(p, &program.code, each, seed, time)).map_err(show)?;
                 if let Some((c, _)) = t.found {
                     return Ok(Some(c));
                 }
                 counted += t.counted;
             }
             if counted == 0 && runs > 0 {
-                return Err(Failure(
-                    "no call could be made up that meets everything the specification requires, so nothing was tried"
-                        .into(),
-                ));
+                let time = if start.elapsed() < limits.time { "" } else { "in time " };
+                return Err(Failure(format!(
+                    "no call could be made up {time}that meets everything the specification requires, so nothing was tried"
+                )));
             }
             Ok(None)
         })?
     }
-}
-
-/// What a person should know about one part before approving it.
-fn about_part(p: &crate::block::Part, solver: &Solver) -> Result<Result<Vec<String>, String>, Failure> {
-    let (a, b) = (p.a, p.block);
-    let ask = |hyps: &[crate::term::T], goal| -> Result<Answer, Failure> {
-        let facts = crate::facts::Facts { arena: a, defs: &p.spec.defs, bounded: &p.bounded }.prepare(hyps, goal);
-        let mut all = facts.formulas;
-        all.extend(facts.facts);
-        all.extend(facts.products);
-        solver.ask(&script(a, &all, Mode::Open, false), solver.time)
-    };
-    let name = title(b);
-    let mut w = vec![];
-    for d in &p.spec.duties {
-        if ask(&d.hyps, d.goal)? != Answer::Unsat {
-            return Ok(Err(format!("{}: it could not be shown that this ends, so it means nothing", d.name)));
-        }
-    }
-    for d in &p.duties {
-        match ask(&d.hyps, d.goal)? {
-            Answer::Unsat => {}
-            Answer::Sat(_) => {
-                return Ok(Err(format!(
-                    "it could not be shown that {}. Say `<=` and not `==` where it speaks of `selfbalance` or the time",
-                    d.name
-                )));
-            }
-            Answer::Unknown(_) => w.push(format!("it is not known whether {}.", d.name)),
-        }
-    }
-    let no = a.bool(false);
-    match ask(&p.hyps, no)? {
-        Answer::Unsat => {
-            return Ok(Err(format!("{name}: no call meets everything it requires, so any code would do")));
-        }
-        Answer::Unknown(_) => w.push(format!("{name}: it is not known whether any call meets everything it requires.")),
-        Answer::Sat(_) => {}
-    }
-    let fails = a.or(&[p.must_revert, p.may_revert]);
-    let always = a.as_bool(fails) == Some(true);
-    let meant = b.reverts.iter().any(|e| e.kind == Kind::Bool(true));
-    if !meant && (always || (a.as_bool(fails).is_none() && ask(&p.hyps, fails)? == Answer::Unsat)) {
-        w.push(format!(
-            "{name}: code that always reverts would do. Say `reverts when` for what must fail, and nothing else may."
-        ));
-    }
-    if b.reverts.is_empty() && b.may_revert.is_empty() {
-        w.push(format!(
-            "{name}: it must never revert, whatever the arguments and the value sent. Say `reverts when` if it should."
-        ));
-    }
-    if !b.requires.is_empty() {
-        let r: Vec<String> = b.requires.iter().map(|e| e.to_string()).collect();
-        w.push(format!(
-            "{name}: nothing is said about calls for which not {}. If they have to fail, say so with `reverts when`.",
-            r.iter().map(|e| format!("({e})")).collect::<Vec<_>>().join(" && ")
-        ));
-    }
-    if !meant && b.ensures.is_empty() {
-        w.push(format!("{name}: there is no `ensures`, so nothing is said about what it does when it succeeds."));
-    }
-    if b.modifies_all {
-        w.push(format!("{name}: it may change any storage."));
-    }
-    if b.emits_all {
-        w.push(format!("{name}: it may emit any event."));
-    }
-    Ok(Ok(w))
 }

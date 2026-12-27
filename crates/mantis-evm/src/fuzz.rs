@@ -1,19 +1,20 @@
 //! Tries the code on calls made up for the specification: of the right form, with storage that meets what is
 //! required, and with the numbers at which programs go wrong.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use mantis_core::Counterexample;
 use num_bigint::BigUint;
 
 use crate::block::{Judgement, Part};
-use crate::eval::Eval;
+use crate::eval::{Eval, Model};
 use crate::lang::{Call, R, Ty};
 use crate::op;
 use crate::rng::Rng;
 use crate::run::{Ending, Input};
 use crate::spec::{selector, signature};
-use crate::term::{Node, T, mask, pow2, to_bytes};
+use crate::term::{Node, Sort, T, mask, pow2, to_bytes};
 
 pub struct Tried {
     /// And the statement that is false.
@@ -26,15 +27,51 @@ const GAS: u64 = 3_000_000;
 
 struct Maker<'x> {
     r: Rng,
-    /// Numbers from the code, and near them.
+    /// Numbers that the code or the specification compares with.
     numbers: Vec<BigUint>,
     addresses: Vec<BigUint>,
+    /// Addresses that mean something in this run: those of variables, such as an owner, and the caller.
+    known: Vec<BigUint>,
     /// Numbers of this run, so that amounts and balances meet.
     recent: Vec<BigUint>,
     part: &'x Part<'x, 'x>,
+    /// What the specification says, and what it reads from storage before the call for it. Where that is an address,
+    /// the bit at which it begins.
+    said: Vec<T>,
+    reads: Vec<(T, Option<u32>)>,
 }
 
-impl Maker<'_> {
+impl<'x> Maker<'x> {
+    fn new(part: &'x Part<'x, 'x>, code: &[u8], seed: u64) -> R<Self> {
+        let a = part.a;
+        let mut r = Rng::new(seed ^ u64::from(selector(&part.block.name)));
+        let mut addresses: Vec<BigUint> = (0..3).map(|_| r.bits(160)).collect();
+        addresses.extend([BigUint::default(), BigUint::from(1u8), BigUint::from(0xc0de_u32)]);
+        let mut said = part.hyps.clone();
+        said.extend([part.must_revert, part.may_revert]);
+        let ret = (a.zeros(), a.word(0), a.word(0));
+        said.extend(part.statements(true, part.pre, ret, Some(&[]))?.iter().map(|x| x.1));
+        let mut numbers = constants(code);
+        let (mut reads, mut fields) = (vec![], BTreeMap::new());
+        for t in a.reachable(&said) {
+            match &*a.node(t) {
+                Node::Select(s, _) if a.ground(t) && (*s == part.pre.storage || *s == part.pre.transient) => {
+                    reads.push(t);
+                }
+                Node::Extract(high, low, x) if high - low == 159 => _ = fields.insert(*x, *low),
+                Node::Eq(x, y) | Node::Ult(x, y) | Node::Slt(x, y) => {
+                    numbers.extend([x, y].into_iter().filter_map(|x| a.as_const(*x)).filter(|v| v.bits() > 1));
+                }
+                _ => {}
+            }
+        }
+        numbers.sort();
+        numbers.dedup();
+        numbers.truncate(400);
+        let reads = reads.into_iter().map(|t| (t, fields.get(&t).copied())).collect();
+        Ok(Maker { r, numbers, addresses, known: vec![], recent: vec![], part, said, reads })
+    }
+
     fn number(&mut self, bits: u32) -> BigUint {
         let v = match self.r.below(10) {
             0..=2 if !self.recent.is_empty() => {
@@ -45,9 +82,17 @@ impl Maker<'_> {
                     _ => v,
                 }
             }
-            3 if !self.numbers.is_empty() => self.r.pick(&self.numbers).clone(),
+            3 if !self.numbers.is_empty() => {
+                let v = self.r.pick(&self.numbers).clone();
+                match self.r.below(4) {
+                    0 => v + 1u8,
+                    1 if v.bits() > 0 => v - 1u8,
+                    _ => v,
+                }
+            }
             4 => mask(bits) - self.r.below(3),
-            5..=6 => BigUint::from(self.r.below(1000)),
+            5 => BigUint::from(self.r.below(3)),
+            6 => BigUint::from(self.r.below(1000)),
             7 => self.r.bits(64),
             _ => self.r.word(),
         } & mask(bits);
@@ -56,7 +101,11 @@ impl Maker<'_> {
     }
 
     fn address(&mut self) -> BigUint {
-        if self.r.below(8) == 0 { self.r.bits(160) } else { self.r.pick(&self.addresses).clone() }
+        match self.r.below(9) {
+            0 => self.r.bits(160),
+            1..=3 if !self.known.is_empty() => self.r.pick(&self.known).clone(),
+            _ => self.r.pick(&self.addresses).clone(),
+        }
     }
 
     fn value(&mut self, ty: &Ty) -> BigUint {
@@ -68,6 +117,34 @@ impl Maker<'_> {
                 if v.bit(u64::from(*n) - 1) { v + pow2(256) - pow2(*n) } else { v }
             }
             t => self.number(t.bits().unwrap_or(256)),
+        }
+    }
+
+    /// Values for the variables of the contract, each of its own kind.
+    fn variables(&mut self, i: &mut Input) {
+        let part = self.part;
+        for (s, at) in part.spec.variables() {
+            let Some(at) = part.a.as_const(*at) else { continue };
+            let v = match &s.ty {
+                Ty::Map(..) => continue,
+                // How many elements there are.
+                Ty::Array(_) if self.r.below(4) > 0 => BigUint::from(self.r.below(6)),
+                t => self.value(t) & mask(t.bits().unwrap_or(256)),
+            };
+            if s.ty == Ty::Address {
+                self.known.push(v.clone());
+            }
+            let words = if s.transient { &mut i.transient } else { &mut i.storage };
+            // Now and then there is something beside the values.
+            let old = words
+                .remove(&at)
+                .unwrap_or_else(|| if self.r.below(6) == 0 { self.r.bits(256) } else { BigUint::default() });
+            let low = 8 * s.offset;
+            let hole = mask(s.ty.bits().unwrap_or(256)) << low;
+            let word = (v << low) | (&old - (&old & &hole));
+            if word.bits() > 0 {
+                words.insert(at, word);
+            }
         }
     }
 
@@ -141,11 +218,15 @@ impl Maker<'_> {
         d
     }
 
-    fn input(&mut self, reads: &[T]) -> Input {
+    fn input(&mut self) -> Input {
         self.recent.clear();
+        self.known.clear();
         let mut i = Input { gas: GAS, ..Input::default() };
+        self.variables(&mut i);
+        let caller = self.address();
+        self.known.push(caller.clone());
+        i.env.insert("caller".into(), caller);
         i.calldata = self.calldata();
-        i.env.insert("caller".into(), self.address());
         i.env.insert("self".into(), BigUint::from(0xc0de_u32));
         i.env.insert("origin".into(), self.address());
         i.env.insert("chainid".into(), BigUint::from(1u8));
@@ -162,34 +243,39 @@ impl Maker<'_> {
         let more = if self.r.below(2) == 0 { self.number(80) } else { BigUint::default() };
         i.balances.insert(i.env["self"].clone(), (value + more).min(mask(256)));
         // Slots the specification looks at get values; which slots these are can depend on such values.
-        let a = self.part.a;
+        let part = self.part;
+        let a = part.a;
         for _ in 0..2 {
-            for t in reads {
-                let Node::Select(arr, at) = &*a.node(*t) else { continue };
-                let m = self.part.model(&i);
-                let Ok(slot) = Eval::new(a, &self.part.spec.defs, &m).bv(*at) else { continue };
-                let here = *arr == self.part.pre.storage;
+            for (t, address) in self.reads.clone() {
+                let Node::Select(arr, at) = &*a.node(t) else { continue };
+                let m = part.model(&i);
+                let Ok(slot) = Eval::new(a, &part.spec.defs, &m).bv(*at) else { continue };
+                let here = *arr == part.pre.storage;
                 if (if here { &i.storage } else { &i.transient }).contains_key(&slot) {
                     continue;
                 }
-                let v = if self.r.below(5) == 0 { self.address() } else { self.number(256) };
+                let v = match address {
+                    Some(low) if self.r.below(8) > 0 => self.address() << low,
+                    _ => self.number(256),
+                };
                 if v.bits() > 0 {
                     (if here { &mut i.storage } else { &mut i.transient }).insert(slot, v);
                 }
             }
         }
-        for _ in 0..3 {
-            let mut m = self.part.model(&i);
-            self.part.note_hashes(&mut m, &self.part.hyps);
-            let mut wrong = vec![];
-            {
-                let mut e = Eval::new(a, &self.part.spec.defs, &m);
-                for h in &self.part.hyps {
-                    if e.truth(*h) == Ok(false) {
-                        wrong.push(*h);
-                    }
-                }
-            }
+        let mut wanted = part.hyps.clone();
+        // What happens when a call succeeds is the greater part of a specification, so most of them should.
+        if self.r.below(3) > 0 {
+            wanted.extend([a.not(part.must_revert), a.not(part.may_revert)]);
+            wanted.retain(|t| a.as_bool(*t).is_none());
+        }
+        for _ in 0..4 {
+            let mut m = part.model(&i);
+            part.note_hashes(&mut m, &wanted);
+            let wrong: Vec<T> = {
+                let mut e = Eval::new(a, &part.spec.defs, &m);
+                wanted.iter().copied().filter(|h| e.truth(*h) == Ok(false)).collect()
+            };
             if wrong.is_empty() {
                 break;
             }
@@ -216,31 +302,40 @@ impl Maker<'_> {
                 let x = *self.r.pick(v);
                 self.mend(x, i);
             }
-            Node::Not(x) => {
-                if let Node::Ult(p, q) = &*a.node(*x) {
-                    // p >= q: make q small or p large.
-                    let zero = a.num(0, a.width(*q));
-                    if !self.assign(*q, zero, i) {
-                        self.assign(*p, *q, i);
+            Node::Not(x) => match &*a.node(*x) {
+                Node::Or(v) => {
+                    for x in v {
+                        self.mend(a.not(*x), i);
                     }
-                } else if let Node::Eq(p, q) = &*a.node(*x)
-                    && a.sort(*p) == a.sort(*q)
-                    && !matches!(a.sort(*p), crate::term::Sort::Bool)
-                {
+                }
+                Node::And(v) => {
+                    let x = *self.r.pick(v);
+                    self.mend(a.not(x), i);
+                }
+                Node::Ult(p, q) => {
+                    // p >= q: make p large or q small.
+                    let zero = a.num(0, a.width(*q));
+                    if !self.assign(*p, *q, i) {
+                        self.assign(*q, zero, i);
+                    }
+                }
+                Node::Eq(p, q) if a.sort(*p) != Sort::Bool => {
                     let one = a.num(1, a.width(*p));
                     if !self.assign(*p, one, i) {
                         self.assign(*q, one, i);
                     }
                 }
-            }
-            Node::Eq(p, q) if !matches!(a.sort(*p), crate::term::Sort::Bool) => {
+                _ => {}
+            },
+            Node::Eq(p, q) if a.sort(*p) != Sort::Bool => {
                 if !self.assign(*p, *q, i) {
                     self.assign(*q, *p, i);
                 }
             }
             Node::Ult(p, q) => {
-                let zero = a.num(0, a.width(*p));
-                self.assign(*p, zero, i);
+                let (zero, one) = (a.num(0, a.width(*p)), a.num(1, a.width(*p)));
+                let less = if self.r.below(2) == 0 { zero } else { a.sub(*q, one) };
+                self.assign(*p, less, i);
                 if a.as_const(*q).is_none() {
                     let most = a.big(mask(a.width(*q).min(200)), a.width(*q));
                     self.assign(*q, most, i);
@@ -250,11 +345,11 @@ impl Maker<'_> {
         }
     }
 
-    /// Gives `place` the value of `v`, if it is a slot, a field of one, or a value of the surroundings.
+    /// Gives `place` the value of `v`, if it is a slot, a field of one, an argument, or a value of the surroundings.
     fn assign(&mut self, place: T, v: T, i: &mut Input) -> bool {
         let a = self.part.a;
         let mut m = self.part.model(i);
-        self.part.note_hashes(&mut m, &self.part.hyps);
+        self.part.note_hashes(&mut m, &self.said);
         let mut e = Eval::new(a, &self.part.spec.defs, &m);
         let Ok(mut v) = e.bv(v) else { return false };
         let (mut t, mut low, mut n) = (place, 0, a.width(place));
@@ -281,6 +376,13 @@ impl Maker<'_> {
                     return false;
                 }
                 i.env.insert(name.into(), v);
+                true
+            }
+            Node::Read(arr, at, len) if *arr == self.part.spec.env.calldata && low == 0 => {
+                // Behind the selector, and not where a list says where it is.
+                let Some(at) = a.as_u64(*at).filter(|at| *at >= 4) else { return false };
+                let Some(bytes) = i.calldata.get_mut(at as usize..at as usize + *len as usize) else { return false };
+                bytes.copy_from_slice(&to_bytes(&v, *len as usize));
                 true
             }
             Node::Select(arr, at) => {
@@ -321,38 +423,61 @@ fn constants(code: &[u8]) -> Vec<BigUint> {
     out.into_iter().collect()
 }
 
-pub fn fuzz_part(part: &Part, code: &[u8], runs: u64, seed: u64) -> R<Tried> {
+/// A call that was made up, and what everything the specification speaks of is in it.
+#[derive(Clone)]
+pub struct MadeUp {
+    pub input: Input,
+    pub model: Model,
+    /// Whether it is certain that the specification speaks of it. If not, nothing speaks against it.
+    pub sure: bool,
+    /// Whether it may fail. None is one that must.
+    pub may_fail: bool,
+}
+
+/// Calls that are not bound to fail, made up without any code.
+pub fn calls(part: &Part, most: usize) -> R<Vec<MadeUp>> {
     let a = part.a;
-    let mut r = Rng::new(seed ^ u64::from(selector(&part.block.name)));
-    let mut addresses: Vec<BigUint> = (0..3).map(|_| r.bits(160)).collect();
-    addresses.extend([BigUint::default(), BigUint::from(1u8), BigUint::from(0xc0de_u32)]);
-    let mut maker = Maker { r, numbers: constants(code), addresses, recent: vec![], part };
-    // What the statements read from storage before the call.
-    let mut roots = part.hyps.clone();
-    roots.extend([part.must_revert, part.may_revert]);
-    let ret = (a.zeros(), a.word(0), a.word(0));
-    roots.extend(part.statements(true, part.pre, ret, Some(&[]))?.iter().map(|x| x.1));
-    let reads: Vec<T> = a
-        .reachable(&roots)
-        .into_iter()
-        .filter(|t| {
-            a.ground(*t)
-                && matches!(&*a.node(*t), Node::Select(s, _) if *s == part.pre.storage || *s == part.pre.transient)
-        })
-        .collect();
+    let mut maker = Maker::new(part, &[], 1)?;
+    let mut out: Vec<MadeUp> = vec![];
+    for _ in 0..10 * most {
+        if out.len() >= most || a.exhausted() {
+            break;
+        }
+        let input = maker.input();
+        let mut model = part.model(&input);
+        part.note_hashes(&mut model, &maker.said);
+        model.samples = part.samples([&input.storage, &input.transient], &model);
+        let sure = match part.applies(&model) {
+            Ok(false) => continue,
+            r => r.is_ok(),
+        };
+        let mut e = Eval::new(a, &part.spec.defs, &model);
+        if e.truth(part.must_revert) == Ok(false) && out.iter().all(|x| x.input != input) {
+            let may_fail = e.truth(part.may_revert) != Ok(false);
+            out.push(MadeUp { input, model, sure, may_fail });
+        }
+    }
+    Ok(out)
+}
+
+/// Runs the code on calls that are made up, until something is wrong, there were enough of them, or time is over.
+pub fn fuzz_part(part: &Part, code: &[u8], runs: u64, seed: u64, time: Duration) -> R<Tried> {
+    let a = part.a;
+    let start = Instant::now();
+    let mut maker = Maker::new(part, code, seed)?;
     let mut counted = 0;
     // Code that runs in circles would take all of the time and show nothing.
     let mut wasted = 0;
     for _ in 0..runs {
-        if a.exhausted() || wasted > 300 {
+        if a.exhausted() || wasted > 300 || start.elapsed() > time {
             break;
         }
-        let mut input = maker.input(&reads);
+        let mut input = maker.input();
         if wasted > 20 {
             input.gas = GAS / 30;
         }
         let mut m = part.model(&input);
-        part.note_hashes(&mut m, &roots);
+        part.note_hashes(&mut m, &maker.said);
         let (mut judged, mut out) = part.judge(code, &input, &m.preimages)?;
         wasted += u32::from(out.ending == Ending::OutOfGas);
         // Slots only the code looks at get values too, one after the other as it finds them.
@@ -382,7 +507,7 @@ pub fn fuzz_part(part: &Part, code: &[u8], runs: u64, seed: u64) -> R<Tried> {
             Judgement::Broken(what, how) => {
                 let what = what.into_iter().next().unwrap_or_default();
                 let mut m = part.model(&input);
-                part.note_hashes(&mut m, &roots);
+                part.note_hashes(&mut m, &maker.said);
                 return Ok(Tried {
                     found: Some((
                         Counterexample {

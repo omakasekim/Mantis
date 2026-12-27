@@ -27,7 +27,8 @@ fn example(name: &str) {
     let dir = root().join(name);
     let task = Task { name: name.into(), backend: "evm".into(), spec: files(&dir.join("spec")), notes: String::new() };
     let warnings = Evm.check_spec(&task, &limits()).unwrap().unwrap();
-    println!("{name}: {warnings:?}");
+    // `deposit` of the vault is to take whatever is sent.
+    assert!(warnings.iter().all(|w| w.starts_with("deposit(address): it must never revert")), "{warnings:?}");
     let mut wrong = 0;
     let mut all: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
     all.sort();

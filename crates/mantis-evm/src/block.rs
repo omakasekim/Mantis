@@ -42,9 +42,15 @@ pub struct Part<'s, 'a> {
     pub may_revert: T,
     allowed: Vec<Allowed>,
     pub bounded: Vec<Bounded>,
-    /// Stand for the state after a real run.
-    after: (State, T, T),
+    /// Stands for the end of a real run.
+    after: End,
 }
+
+/// The end of a run that succeeded: storage as it is then, and memory, offset and length of what it returned.
+pub type End = (State, (T, T, T));
+
+/// The name of the statement that nothing else has changed.
+pub const FRAME: &str = "only what `modifies` names has changed";
 
 /// How a run compares with the specification.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,7 +62,7 @@ pub enum Judgement {
     Aside,
 }
 
-fn short(e: &Expr) -> String {
+pub fn short(e: &Expr) -> String {
     let s = e.to_string();
     if s.chars().count() > 110 { s.chars().take(107).chain("...".chars()).collect() } else { s }
 }
@@ -65,8 +71,8 @@ impl<'s, 'a> Part<'s, 'a> {
     /// The calldata of the block must have been fixed in `spec` before.
     pub fn new(spec: &'s Spec<'a>, block: &'s Block) -> R<Self> {
         let a = spec.a;
-        let state = |n: &str| State { storage: a.var(n, Sort::Words), transient: a.var("transient", Sort::Words) };
-        let pre = state("storage_before");
+        let words = |n: &str| a.var(n, Sort::Words);
+        let pre = State { storage: words("storage_before"), transient: words("transient") };
         let (mut hyps, names) = spec.calls(block)?;
         let mut cx = spec.cx(pre, Look::state(pre));
         cx.names = names;
@@ -119,13 +125,33 @@ impl<'s, 'a> Part<'s, 'a> {
             _ => 0,
         };
         let bounded = vec![Bounded { arr: env.calldata, size: env.size, least }];
-        let after = (state("storage_after"), a.var("returned", Sort::Bytes), a.var("returned_size", Sort::Bv(256)));
+        let after = any_end(a);
         let part = Part { a, spec, block, pre, cx, hyps, must_revert, may_revert, allowed, bounded, after, duties };
         // Errors in what is looked at only after a run should be known before one.
-        let (post, mem, len) = part.after;
-        part.statements(true, post, (mem, a.word(0), len), Some(&[]))?;
-        part.statements(false, pre, (mem, a.word(0), len), Some(&[]))?;
+        part.statements(true, after.0, after.1, Some(&[]))?;
+        part.statements(false, pre, after.1, Some(&[]))?;
         Ok(part)
+    }
+
+    /// Looks at the end of a run that succeeded, with the results as names.
+    pub fn at_end(&self, (post, ret): End) -> Cx<'s, 'a> {
+        let a = self.a;
+        let mut cx = self.cx.clone();
+        cx.now = Look { state: post, stack: None, memory: None, ret: Some(ret) };
+        if let Call::Function { returns, .. } = &self.block.call {
+            for (i, r) in returns.iter().enumerate() {
+                let word = a.read(ret.0, a.add_n(ret.1, 32 * i as u64), 32);
+                cx.names.push((r.name.clone(), cx.field(word, 0, &r.ty)));
+            }
+        }
+        cx
+    }
+
+    /// The slots of storage that may have changed, if `modifies` names each of them.
+    pub fn may_change(&self) -> Option<Vec<T>> {
+        let one_by_one = |w: &&Allowed| matches!(w.what, Extent::Field(..));
+        let all: Vec<&Allowed> = self.allowed.iter().filter(|w| !w.transient).collect();
+        (!self.block.modifies_all && all.iter().all(one_by_one)).then(|| all.iter().map(|w| w.slot).collect())
     }
 
     /// Nothing has changed that may not, or `None` if everything may.
@@ -167,10 +193,10 @@ impl<'s, 'a> Part<'s, 'a> {
     pub fn statements(&self, success: bool, post: State, ret: (T, T, T), logs: Option<&[Log]>) -> R<Vec<(String, T)>> {
         let (a, b) = (self.a, self.block);
         let mut out = vec![];
-        let mut cx = self.cx.clone();
-        cx.now = Look { state: if success { post } else { self.pre }, stack: None, memory: None, ret: Some(ret) };
         let (mem, off, len) = ret;
         if !success {
+            let mut cx = self.cx.clone();
+            cx.now = Look { state: self.pre, stack: None, memory: None, ret: Some(ret) };
             let name = match (&b.reverts[..], &b.may_revert[..]) {
                 ([], []) => "it never reverts".to_string(),
                 (r, m) => {
@@ -184,6 +210,7 @@ impl<'s, 'a> Part<'s, 'a> {
             }
             return Ok(out);
         }
+        let cx = self.at_end((post, ret));
         if !b.reverts.is_empty() {
             let all: Vec<String> = b.reverts.iter().map(short).collect();
             out.push((format!("it reverts when {}", all.join(" || ")), a.not(self.must_revert)));
@@ -198,7 +225,6 @@ impl<'s, 'a> Part<'s, 'a> {
                     Ty::Int(_) => a.eq(word, a.sext(a.extract(w - 1, 0, word), 256)),
                     _ => a.fits(word, w),
                 });
-                cx.names.push((r.name.clone(), cx.field(word, 0, &r.ty)));
             }
             let types: Vec<String> = returns.iter().map(|r| r.ty.to_string()).collect();
             out.push((format!("it returns ({})", types.join(", ")), a.and(&form)));
@@ -210,7 +236,7 @@ impl<'s, 'a> Part<'s, 'a> {
             out.push((format!("invariant of the contract: {}", short(e)), t));
         }
         if let Some(f) = self.frame(post) {
-            out.push(("only what `modifies` names has changed".into(), f));
+            out.push((FRAME.into(), f));
         }
         if !b.emits_all
             && let Some(logs) = logs
@@ -323,6 +349,18 @@ impl<'s, 'a> Part<'s, 'a> {
         m.preimages.extend(found);
     }
 
+    /// Values to try for a statement about all of them: any slot in use could be one it is false for, and any key.
+    pub fn samples<'m>(
+        &self,
+        words: impl IntoIterator<Item = &'m BTreeMap<BigUint, BigUint>>,
+        m: &Model,
+    ) -> Vec<BigUint> {
+        let mut all: BTreeSet<BigUint> = words.into_iter().flat_map(|w| w.keys().cloned()).collect();
+        all.extend(m.preimages.values().filter(|b| b.len() == 64).map(|b| BigUint::from_bytes_be(&b[..32])));
+        all.extend((0..8u8).map(BigUint::from));
+        all.into_iter().take(300).collect()
+    }
+
     /// Whether the call is one the specification speaks of.
     pub fn applies(&self, m: &Model) -> Result<bool, Undecided> {
         let mut e = Eval::new(self.a, &self.spec.defs, m);
@@ -342,12 +380,7 @@ impl<'s, 'a> Part<'s, 'a> {
         m.preimages = preimages.clone();
         m.preimages.extend(out.preimages.clone());
         self.note_hashes(&mut m, &self.hyps);
-        // Any slot in use could be one a statement about all slots is false for, and any key one for keys.
-        let mut samples: BTreeSet<BigUint> = input.storage.keys().chain(out.storage.keys()).cloned().collect();
-        samples.extend(input.transient.keys().chain(out.transient.keys()).cloned());
-        samples.extend(m.preimages.values().filter(|b| b.len() == 64).map(|b| BigUint::from_bytes_be(&b[..32])));
-        samples.extend((0..8u8).map(BigUint::from));
-        m.samples = samples.into_iter().take(300).collect();
+        m.samples = self.samples([&input.storage, &out.storage, &input.transient, &out.transient], &m);
         if self.applies(&m) != Ok(true) {
             return Ok((Judgement::Aside, out));
         }
@@ -355,7 +388,7 @@ impl<'s, 'a> Part<'s, 'a> {
             Ending::OutOfGas | Ending::Outside => return Ok((Judgement::Aside, out)),
             e => *e == Ending::Success,
         };
-        let (post, mem, len) = self.after;
+        let (post, ret @ (mem, _, len)) = self.after;
         m.vars.insert(post.storage, Val::Words(Rc::new(out.storage.clone())));
         m.vars.insert(post.transient, Val::Words(Rc::new(out.transient.clone())));
         m.vars.insert(mem, Val::Bytes(Rc::new(out.output.clone())));
@@ -370,7 +403,7 @@ impl<'s, 'a> Part<'s, 'a> {
                 len: a.word(d.len() as u64),
             })
             .collect();
-        let all = self.statements(success, post, (mem, a.word(0), len), Some(&logs))?;
+        let all = self.statements(success, post, ret, Some(&logs))?;
         let terms: Vec<T> = all.iter().map(|x| x.1).collect();
         self.note_hashes(&mut m, &terms);
         let mut e = Eval::new(a, &self.spec.defs, &m);
@@ -452,7 +485,14 @@ impl<'s, 'a> Part<'s, 'a> {
     }
 }
 
-fn show(e: &mut Eval, v: &V, a: &Arena, calldata: T) -> Option<String> {
+/// The end of some run, of which nothing is known.
+pub fn any_end(a: &Arena) -> End {
+    let words = |n: &str| a.var(n, Sort::Words);
+    let post = State { storage: words("storage_after"), transient: words("transient_after") };
+    (post, (a.var("returned", Sort::Bytes), a.word(0), a.var("returned_size", Sort::Bv(256))))
+}
+
+pub fn show(e: &mut Eval, v: &V, a: &Arena, calldata: T) -> Option<String> {
     match v {
         V::Num(n) => {
             let w = a.width(n.t);

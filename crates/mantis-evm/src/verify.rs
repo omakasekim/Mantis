@@ -177,7 +177,7 @@ fn check_part(part: &Part, program: &Program, solver: &Solver) -> Result<Report,
     let shown = |i: &Item| matches!(&i.obligation.outcome, Outcome::Refuted(c) if c.confirmed);
     if report.items.iter().any(|i| i.obligation.outcome != Outcome::Proved)
         && !report.items.iter().any(shown)
-        && search(part, program, &mut found)?
+        && search(part, program, solver, &mut found)?
         && let Some(Some((c, what))) = found
     {
         let of = |i: &&mut Item| i.obligation.outcome != Outcome::Proved && i.obligation.name.contains(&what);
@@ -260,9 +260,9 @@ fn at_end(part: &Part, program: &Program, end: &End, report: &mut Report) -> Par
 type Found = Option<Option<(Counterexample, String)>>;
 
 /// Whether random calls show a failure.
-fn search(part: &Part, program: &Program, found: &mut Found) -> Result<bool, Trouble> {
+fn search(part: &Part, program: &Program, solver: &Solver, found: &mut Found) -> Result<bool, Trouble> {
     if found.is_none() {
-        *found = Some(fuzz_part(part, &program.code, SEARCH, 1).map_err(Trouble::Spec)?.found);
+        *found = Some(fuzz_part(part, &program.code, SEARCH, 1, solver.time).map_err(Trouble::Spec)?.found);
     }
     Ok(matches!(found, Some(Some(_))))
 }
@@ -332,7 +332,7 @@ fn decide(
             }
             todo = left;
             let failed = out.iter().flatten().any(|o| o.outcome != Outcome::Proved);
-            if failed || (!todo.is_empty() && search(part, program, found)?) {
+            if failed || (!todo.is_empty() && search(part, program, solver, found)?) {
                 // It will be refused in any case; what is left to find out is only how much of it is right.
                 time = time.min(Duration::from_secs(5));
             }

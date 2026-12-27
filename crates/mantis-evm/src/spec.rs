@@ -162,6 +162,7 @@ struct Rec {
 
 /// Something about the specification itself that has to hold.
 pub struct Duty {
+    pub pos: Pos,
     pub name: String,
     pub hyps: Vec<T>,
     pub goal: T,
@@ -298,6 +299,11 @@ impl<'a> Spec<'a> {
         Ok(s)
     }
 
+    /// The variables of the contract and their slots.
+    pub fn variables(&self) -> impl Iterator<Item = &(Slot, T)> {
+        self.slots.values()
+    }
+
     fn plain_cx(&self) -> Cx<'_, 'a> {
         let a = self.a;
         // Never looked at: expressions that may use this context have no state.
@@ -384,6 +390,7 @@ impl<'a> Spec<'a> {
                 let hyps: Vec<T> = f.guards.iter().map(|t| a.instantiate(*t, &some)).collect();
                 let zero = N { t: a.num(0, 1), signed: false };
                 duties.push(Duty {
+                    pos: f.pos,
                     name: format!("define {name} ends: line {}", f.pos.line),
                     hyps,
                     goal: a.and(&[less(a, there, here), a.not(less(a, there, zero))]),
@@ -583,6 +590,7 @@ impl<'a> Spec<'a> {
             let goal = a.replace(*t, &mut later.iter().copied().collect(), &[]);
             if goal != *t {
                 out.push(Duty {
+                    pos: e.pos,
                     name: format!("invariant {e} stays true when time goes on and when ether is sent without a call"),
                     hyps: hyps.clone(),
                     goal,
@@ -745,7 +753,8 @@ impl<'s, 'a> Cx<'s, 'a> {
         Ok(if matches!(ty, Ty::Int(_)) { a.sext(t, 256) } else { a.zext(t, 256) })
     }
 
-    fn load(&self, v: V) -> V {
+    /// What is there at the moment looked at, if it is something plain in storage.
+    pub fn load(&self, v: V) -> V {
         match v {
             V::Place(p) if p.ty.bits().is_some() => {
                 let arr = if p.transient { self.now.state.transient } else { self.now.state.storage };

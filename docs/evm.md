@@ -106,12 +106,14 @@ sentence about it.
 ## How the checker itself is checked
 
 - After each proof the bytecode is run in [revm](https://github.com/bluealloy/revm) with some calls, and the result is
-  compared with the specification by code that knows nothing of z3. If they disagree, there is no proof but an error.
-  `mantis fuzz` does the same as often as wanted.
+  compared with the specification by code that knows nothing of z3. If they disagree, there is no proof but an error. If
+  no call can be made up that surely meets everything a part requires, the proof says that it was not compared.
+  `mantis fuzz` does the same as often as wanted, until its time is over.
 - Values z3 finds for a failure are run in revm. Only if the run breaks a statement, the counterexample is called
   confirmed.
 - The tests compare the reading of each instruction with revm on thousands of random programs and on corner values,
-  and change bytes of right code to see that it is refused, or that revm agrees that it is still right.
+  and change bytes of right code, or words of its specification, to see that it is refused, or that revm agrees that
+  it is still right.
 - The evidence has every question z3 was asked. `check.sh` asks them again, with z3 alone. This repeats the solver's
   part. That the questions are the right ones is this program's part, and is done again only by `mantis recheck`.
 
@@ -149,4 +151,5 @@ check: an error in z3 that answers `unsat` wrongly would not be noticed, except 
   "not shown", not "wrong".
 - What a loop logs is not followed; only `emits anything` allows events in a loop.
 - A loop that writes to memory at a varying offset makes all of memory unknown.
-- The specification is trusted to say what is meant. Nothing here can tell that a line is missing.
+- The specification is trusted to say what is meant. `mantis spec check` makes up calls and looks whether some line
+  contradicts another one, says nothing, or is missing, so that a value is left open. It does not find everything.

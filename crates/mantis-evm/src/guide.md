@@ -107,5 +107,15 @@ others: these are different in the next call.
 ## Before approving one
 
 Read it as somebody who wants to cheat. Is there code that meets every line and is still wrong? Look at each argument
-that equals another one (`to == caller`), at zero, at the largest number, and at who may call. `mantis spec check` says
-if nothing can meet a `requires`, and if code that always fails would do.
+that equals another one (`to == caller`), at zero, at the largest number, and at who may call.
+
+`mantis spec check` makes up calls and looks for what is overlooked most often:
+
+- **A call for which no code can be right** is an error, with the lines that contradict each other. Mostly it is the case
+  `to == caller`, or a sum that does not fit into its type. Say what holds then, or that it fails.
+- **A value that is left open** is a warning, with an example: a result, or something `modifies` names, that could be
+  this or that afterwards.
+- **Words that say nothing** are a warning: an `ensures` that is true whatever the code does, a `reverts when` that never
+  happens, a part that code would meet that always fails.
+
+It finds what it finds with a few dozen calls. That it finds nothing does not show that nothing is missing.

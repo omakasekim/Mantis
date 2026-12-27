@@ -5,6 +5,7 @@
 //! hold is put to z3 ([`facts`], [`smt`]). Counterexamples are run in revm ([`run`]) before they are called
 //! confirmed. `docs/evm.md` says why this is sound and what is assumed.
 
+mod about;
 pub mod asm;
 mod backend;
 pub mod block;
