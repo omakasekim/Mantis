@@ -28,7 +28,7 @@ pub struct Manifest {
     pub name: String,
     pub backend: String,
     pub notes: String,
-    /// Axioms that the approved task allows beside those of Lean itself.
+    /// Axioms that the approved task allows beside those that the backend itself is built on.
     pub allowed_axioms: Vec<String>,
     /// `Pinned::hash`: what a person approved.
     pub task_hash: String,

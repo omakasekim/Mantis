@@ -11,7 +11,7 @@ use crate::cli::{Goals, Spot, Tools};
 pub fn all() -> Tools {
     // One for the whole process: it prepares its helpers once.
     let lean = Arc::new(LeanBackend::new());
-    Tools { backends: vec![lean.clone()], goals: vec![lean] }
+    Tools { backends: vec![Arc::new(mantis_evm::Evm), lean.clone()], goals: vec![lean] }
 }
 
 impl Goals for LeanBackend {

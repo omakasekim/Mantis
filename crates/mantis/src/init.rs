@@ -52,7 +52,8 @@ backend = {}
 spec = "spec"
 # What an agent should know beside the specification.
 notes = ""
-# Axioms that a proof may use beside those of Lean itself. Each one is something that you believe without a proof.
+# Axioms that a proof may use beside those that the backend itself is built on (docs/CONFIG.md). Each one is something
+# that you believe without a proof.
 axioms = []
 
 # Who `mantis prove` asks: any command that takes a prompt and prints an answer. The prompt comes on standard input, or

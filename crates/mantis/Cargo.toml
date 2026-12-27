@@ -16,6 +16,7 @@ workspace = true
 clap = { version = "4", features = ["derive", "wrap_help"] }
 clap_complete = "4"
 mantis-core = { path = "../mantis-core" }
+mantis-evm = { path = "../mantis-evm" }
 mantis-lean = { path = "../mantis-lean" }
 mantis-lemmas = { path = "../mantis-lemmas" }
 mantis-run = { path = "../mantis-run" }

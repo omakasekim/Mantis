@@ -76,6 +76,11 @@ fn all_of(backend: &str) {
 }
 
 #[test]
+fn evm() {
+    all_of("evm");
+}
+
+#[test]
 fn lean() {
     all_of("lean");
 }

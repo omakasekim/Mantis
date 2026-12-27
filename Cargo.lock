@@ -1519,6 +1519,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "mantis-core",
+ "mantis-evm",
  "mantis-lean",
  "mantis-lemmas",
  "mantis-run",

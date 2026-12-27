@@ -47,5 +47,6 @@ and nothing about the computer but versions and hashes of the programs, so the s
 the same manifest.
 
 `task_hash` is the SHA-256 of the JSON array `["mantis task 1", {"task": {"name", "backend", "spec", "notes"}, "axioms"}]`,
-without spaces, with the fields in this order and the files in `spec` sorted by path. `candidate_hash` is made from the paths
-and texts of the files. `files` has the SHA-256 of every other file of the bundle.
+without spaces, with the fields in this order and the files in `spec` sorted by path. `candidate_hash` is
+the SHA-256 of the paths and texts of the files, sorted by path, each with its length in bytes before it (8 bytes, the lowest
+first). `files` has the SHA-256 of every other file of the bundle.

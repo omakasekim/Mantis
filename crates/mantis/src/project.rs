@@ -12,8 +12,16 @@ pub const CONFIG: &str = "mantis.toml";
 pub const APPROVAL: &str = "mantis.approval.json";
 pub const STATE: &str = ".mantis";
 
-/// The axioms Lean itself is built on. Everybody who uses its library uses them.
-const LEAN_AXIOMS: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
+/// The axioms that a backend is built on, and that need no word of a person. A result names them all the same.
+fn own_axioms(backend: &str) -> &'static [&'static str] {
+    match backend {
+        // Everybody who uses the library of Lean uses them.
+        "lean" | "aeneas" => &["propext", "Classical.choice", "Quot.sound"],
+        // Without them nothing can be said about a mapping in the storage of a contract.
+        "evm" => &["keccak256.collision_free", "keccak256.far_apart"],
+        _ => &[],
+    }
+}
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,7 +47,7 @@ pub struct TaskConfig {
     pub spec: String,
     #[serde(default)]
     pub notes: String,
-    /// Axioms that a proof may use beside those of Lean itself.
+    /// Axioms that a proof may use beside those that the backend itself is built on.
     #[serde(default)]
     pub axioms: Vec<String>,
 }
@@ -183,10 +191,10 @@ impl Pinned {
 
     /// The axioms of `used` that nobody has allowed.
     pub fn forbidden_axioms<'a>(&self, used: &'a [String]) -> Vec<&'a str> {
-        let lean = matches!(self.task.backend.as_str(), "lean" | "aeneas");
+        let own = own_axioms(&self.task.backend);
         used.iter()
             .map(String::as_str)
-            .filter(|a| *a == "sorryAx" || !(lean && LEAN_AXIOMS.contains(a) || self.axioms.iter().any(|x| x == a)))
+            .filter(|a| *a == "sorryAx" || !(own.contains(a) || self.axioms.iter().any(|x| x == a)))
             .collect()
     }
 }
@@ -365,6 +373,9 @@ mod tests {
         assert_eq!(of("lean", &[]).forbidden_axioms(&used), ["mine", "sorryAx"]);
         assert_eq!(of("lean", &["mine", "sorryAx"]).forbidden_axioms(&used), ["sorryAx"]);
         assert_eq!(of("verus", &["mine"]).forbidden_axioms(&used), ["propext", "sorryAx"]);
+        let keccak = ["keccak256.collision_free", "keccak256.far_apart", "propext"].map(String::from);
+        assert_eq!(of("evm", &[]).forbidden_axioms(&keccak), ["propext"]);
+        assert_eq!(of("lean", &[]).forbidden_axioms(&keccak), keccak[..2]);
     }
 
     #[test]

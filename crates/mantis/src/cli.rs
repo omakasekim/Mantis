@@ -146,7 +146,7 @@ struct InitArgs {
     /// Begin empty, for this backend
     #[arg(long, conflicts_with = "example")]
     backend: Option<String>,
-    /// The name of the task (default: the name of the folder)
+    /// The name of the task (default: that of the example, or of the folder)
     #[arg(long)]
     name: Option<String>,
     /// List the examples
@@ -769,22 +769,38 @@ pub fn trusted_lines(all: &[mantis_core::Trusted]) -> Vec<String> {
 }
 
 fn show_verdict(l: &Look, pinned: &Pinned, v: &Verdict) -> u8 {
-    let list = |o: &[mantis_core::Obligation]| {
-        for i in items(o) {
-            let mark = match i.state {
-                "proved" => l.good("proved "),
-                "false" => l.bad("false  "),
-                _ => l.bad("unknown"),
-            };
-            out(&format!("{mark}  {}\n", line(&i.name, 200)));
-            if !i.detail.is_empty() {
+    // What is proved for several ways through a program is one line.
+    let proved = |all: &[mantis_core::Obligation]| {
+        let mut by: Vec<(&str, usize)> = Vec::new();
+        for o in all {
+            let name = o.name.rsplit_once(" (way ").map_or(o.name.as_str(), |(n, _)| n);
+            match by.last_mut().filter(|b| b.0 == name) {
+                Some(b) => b.1 += 1,
+                None => by.push((name, 1)),
+            }
+        }
+        for (name, n) in by {
+            let ways = if n > 1 { format!(", {n} ways") } else { String::new() };
+            out(&format!("{}  {}{ways}\n", l.good("proved "), line(name, 200)));
+        }
+    };
+    // What failed comes last, because that is where one looks. The checker's own words say more than a list.
+    let failed = |all: &[mantis_core::Obligation], said: &str| {
+        for i in items(all).into_iter().filter(|i| i.state != "proved") {
+            let mark = if i.state == "false" { "false  " } else { "unknown" };
+            out(&format!("{}  {}\n", l.bad(mark), line(&i.name, 200)));
+            if !i.detail.is_empty() && !said.contains(&i.name) {
                 out(&format!("         {}\n", line(&i.detail, 1000)));
             }
+        }
+        let n = all.iter().filter(|o| o.outcome == mantis_core::Outcome::Proved).count();
+        if n > 0 {
+            out(&format!("{}  {} of {}\n", l.good("proved "), n, verify::plural(all.len(), "obligation")));
         }
     };
     match v {
         Verdict::Proved(p) => {
-            list(&p.obligations);
+            proved(&p.obligations);
             out(&format!("\n{}: the candidate meets the specification.\n", l.good("Proved")));
             out(&format!("Task {}\n\nThe claim leaves out:\n", pinned.hash()));
             p.assumptions.iter().for_each(|a| out(&format!("- {}\n", line(a, 2000))));
@@ -794,14 +810,16 @@ fn show_verdict(l: &Look, pinned: &Pinned, v: &Verdict) -> u8 {
             YES
         }
         Verdict::Rejected { obligations, feedback } => {
-            list(obligations);
+            failed(obligations, feedback);
             if !feedback.trim().is_empty() {
                 out(&format!("\n{}\n", clean(feedback.trim())));
             }
             if let Some((n, c)) = first_refuted(obligations) {
                 let j = judge(n, c, "", &[]);
-                let who = j.side.map_or("open", |s| s.word());
-                out(&format!("\nWho is wrong: probably the {who}. {}\n", j.reason));
+                match j.side {
+                    Some(side) => out(&format!("\nProbably wrong is the {}: {}\n", side.word(), j.reason)),
+                    None => out(&format!("\nIt is open who is wrong: {}\n", j.reason)),
+                }
             }
             out(&format!("\n{}.\n", l.bad("Not proved")));
             NO

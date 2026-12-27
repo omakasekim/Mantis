@@ -12,7 +12,11 @@ fn checking_by_hand() {
     p.candidate("candidate", "f = (x + y) % 256");
     p.run(&["check"]).is(0).says("Proved").says("The claim leaves out");
     p.candidate("wrong", "f = x + y");
-    p.run(&["check", "wrong"]).is(1).says("x = 255, y = 1").says("probably the implementation").says("Not proved");
+    p.run(&["check", "wrong"])
+        .is(1)
+        .says("x = 255, y = 1")
+        .says("Probably wrong is the implementation")
+        .says("Not proved");
     p.candidate("cheat", "f = 0\naxiom 1 == 2");
     p.run(&["check", "cheat"]).is(3).says("Forbidden");
     assert_eq!(p.run(&["check", "wrong", "--json"]).is(1).json()["verdict"], "rejected");

@@ -21,7 +21,7 @@ Put the first three into git. `mantis` finds the project from any folder in it.
 | `[task] name`, `backend` | The name, and who checks. **Approved** |
 | `[task] spec` | The folder of the specification (default `spec`). Its files are **approved** |
 | `[task] notes` | More for the agent. **Approved**, because words can change what is asked for |
-| `[task] axioms` | Axioms that a proof may use beside `propext`, `Classical.choice` and `Quot.sound`. **Approved** |
+| `[task] axioms` | Axioms that a proof may use beside [those of the backend](#axioms). **Approved** |
 | `[[agent]]` | See [AGENTS.md](AGENTS.md) |
 | `[limits] check_time`, `check_memory_mb` | For one question to a solver, or one run of a checker (120s, 4096) |
 | `[limits] checks` | Checks at the same time (1) |
@@ -30,6 +30,19 @@ Put the first three into git. `mantis` finds the project from any folder in it.
 | `[lemmas] off`, `store` | No store, or another place for it |
 
 Whatever is approved has one hash. Any change to it, even of a space, needs a new approval.
+
+## Axioms
+
+An axiom is something a proof believes without a reason. Every result lists the ones it uses. Some need no approval, because
+nearly nothing can be said in the backend without them:
+
+| Backend | Axiom | Says |
+| --- | --- | --- |
+| `lean`, `aeneas` | `propext`, `Quot.sound`, `Classical.choice` | What the library of Lean is built on |
+| `evm` | `keccak256.collision_free` | Two different inputs that occur have different hashes |
+| `evm` | `keccak256.far_apart` | Hashes that occur are so far apart that the slots of two mappings never meet |
+
+Every other one has to be in `[task] axioms`, and is part of what you approve. `sorry` is never allowed.
 
 ## Lemmas
 
@@ -45,6 +58,7 @@ fit an open goal. They help an agent and prove nothing: a candidate that uses on
 | `MANTIS_LEAN_TOOLCHAIN` | The folder of a Lean toolchain (default: the newest suitable one of elan) |
 | `MANTIS_LEAN_PATH` | Folders with compiled libraries, such as Mathlib |
 | `MANTIS_NANODA` | The second kernel, `nanoda_bin`; empty switches it off |
+| `MANTIS_Z3` | The program z3 (default: the first in `PATH`) |
 | `NO_COLOR` | No colours |
 
 ## Exit status

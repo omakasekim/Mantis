@@ -36,7 +36,7 @@ pub fn look(backends: &[Arc<dyn Backend>], project: Option<&Result<Project, Stri
     for (name, a) in &found {
         match a {
             Ok(t) => {
-                add(State::Ok, &format!("backend {name}"), crate::cli::trusted_lines(t).join("\n"));
+                add(State::Ok, &format!("backend {name}"), short(t));
             }
             Err(f) => {
                 let must = needed.map_or(!any, |n| n == *name);
@@ -97,4 +97,20 @@ pub fn look(backends: &[Arc<dyn Backend>], project: Option<&Result<Project, Stri
         },
     }
     out
+}
+
+/// One line for each version; the complete list is in every result.
+fn short(all: &[mantis_core::Trusted]) -> String {
+    let mut by: Vec<(&str, &str, usize)> = Vec::new();
+    for t in all {
+        match by.iter_mut().find(|b| b.1 == t.version) {
+            Some(b) => b.2 += 1,
+            None => by.push((&t.what, &t.version, 0)),
+        }
+    }
+    let one = |(what, version, more): (&str, &str, usize)| {
+        let more = if more == 0 { String::new() } else { format!(" and {more} of its files") };
+        crate::util::line(&format!("{what}{more} [{version}]"), 400)
+    };
+    by.into_iter().map(one).collect::<Vec<_>>().join("\n")
 }
