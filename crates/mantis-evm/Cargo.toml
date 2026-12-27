@@ -1,0 +1,24 @@
+[package]
+name = "mantis-evm"
+description = "EVM bytecode against a specification, decided by z3 and tried in revm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mantis-core = { path = "../mantis-core" }
+num-bigint = { version = "0.4", default-features = false, features = ["std"] }
+revm-interpreter = { version = "31", default-features = false, features = ["std"] }
+revm-bytecode = { version = "7", default-features = false, features = ["std"] }
+revm-context-interface = { version = "13", default-features = false, features = ["std"] }
+revm-primitives = { version = "21", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+num-bigint = "0.4"

@@ -1,0 +1,25 @@
+contract Token
+
+storage mapping(address => uint256) balances at 0
+storage uint256 totalSupply at 1
+
+event Transfer(address indexed from, address indexed to, uint256 amount)
+
+// Taken to hold before every call, and shown to hold after it.
+invariant sum(balances) == totalSupply
+
+function transfer(address to, uint256 amount) returns (bool ok)
+  reverts when callvalue != 0
+  reverts when amount > balances[caller]
+  modifies balances[caller], balances[to]
+  ensures ok
+  ensures to != caller ==> balances[caller] == old(balances[caller]) - amount
+  ensures to != caller ==> balances[to] == old(balances[to]) + amount
+  ensures to == caller ==> balances[to] == old(balances[to])
+  emits Transfer(caller, to, amount)
+
+function balanceOf(address who) returns (uint256 value)
+  reverts when callvalue != 0
+  ensures value == balances[who]
+
+otherwise reverts

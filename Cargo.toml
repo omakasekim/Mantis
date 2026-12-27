@@ -24,3 +24,10 @@ strip = true
 # Tests hash whole toolchains.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# The provers do arithmetic on large numbers all day; without this their tests take minutes.
+[profile.dev.package.mantis-evm]
+opt-level = 1
+
+[profile.dev.package.num-bigint]
+opt-level = 2

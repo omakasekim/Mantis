@@ -1,0 +1,35 @@
+// Memory below 0x40 is used for hashing and for what is returned.
+  CALLVALUE PUSH fail JUMPI
+  PUSH 4 CALLDATASIZE LT PUSH fail JUMPI
+  PUSH0 CALLDATALOAD PUSH 0xe0 SHR              // selector
+  DUP1 PUSH selector("transfer(address,uint256)") EQ PUSH transfer JUMPI
+  DUP1 PUSH selector("balanceOf(address)") EQ PUSH balanceOf JUMPI
+fail:
+  PUSH0 PUSH0 REVERT
+
+balanceOf:
+  PUSH 0x24 CALLDATASIZE LT PUSH fail JUMPI
+  PUSH 4 CALLDATALOAD                           // who
+  DUP1 PUSH 160 SHR PUSH fail JUMPI
+  PUSH0 MSTORE PUSH0 PUSH 0x20 MSTORE           // hash of who and slot 0
+  PUSH 0x40 PUSH0 KECCAK256 SLOAD
+  PUSH0 MSTORE PUSH 0x20 PUSH0 RETURN
+
+transfer:
+  PUSH 0x44 CALLDATASIZE LT PUSH fail JUMPI
+  PUSH 0x24 CALLDATALOAD                        // amount
+  PUSH 4 CALLDATALOAD                           // to amount
+  DUP1 PUSH 160 SHR PUSH fail JUMPI
+  // The sender's balance goes down first, and is written before the other one is read.
+  CALLER PUSH0 MSTORE PUSH0 PUSH 0x20 MSTORE
+  PUSH 0x40 PUSH0 KECCAK256                     // from-slot to amount
+  DUP1 SLOAD                                    // from-balance from-slot to amount
+  DUP4 DUP2 LT PUSH fail JUMPI
+  DUP4 SWAP1 SUB SWAP1 SSTORE                   // to amount
+  DUP1 PUSH0 MSTORE
+  PUSH 0x40 PUSH0 KECCAK256                     // to-slot to amount
+  DUP1 SLOAD DUP4 ADD SWAP1 SSTORE              // to amount
+  POP                                           // the amount is lost, its slot in memory is not
+  CALLER PUSH topic("Transfer(address,address,uint256)")
+  PUSH 0x20 PUSH0 LOG3
+  PUSH 1 PUSH0 MSTORE PUSH 0x20 PUSH0 RETURN

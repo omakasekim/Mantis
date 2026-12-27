@@ -1,0 +1,1 @@
+A token transfer that keeps the sum of all balances, also when somebody pays themselves.
