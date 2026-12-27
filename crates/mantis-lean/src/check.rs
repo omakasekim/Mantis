@@ -342,8 +342,9 @@ impl Tools {
             dirs.extend(see);
             let mut job = self.limited(self.job(source, &dirs), limits);
             job.args = vec!["--json".into(), "-j2".into(), format!("-M{}", limits.memory_mb).into()];
-            if module.split('.').next() == Some("Spec") {
-                // A name with a typing error would become "for all" of something.
+            if module.split('.').next() != Some("Solution") {
+                // In a specification or a translated program, a name with a typing error would become "for all" of
+                // something.
                 job.args.push("-DautoImplicit=false".into());
             }
             job.args.push("-o".into());
@@ -909,7 +910,7 @@ impl Tools {
         };
         build("spec", "s", "$out/s", "-DautoImplicit=false ", &spec.modules);
         if let Some(p) = &spec.program {
-            build("program", "p", "$out/p", "", &p.modules);
+            build("program", "p", "$out/p", "-DautoImplicit=false ", &p.modules);
         }
         build("candidate", "c", "$out/c:$out/p:$out/s", "", modules);
         s += "LEAN_PATH=\"$out/g:$out/s:$more\" \"$LEAN\" --run gate/Main.lean export Spec Spec > \"$out/spec\"\n";
