@@ -57,4 +57,4 @@ specification and ends with 3, because a perfect proof of the wrong claim is the
 - **What the claim leaves out.** Running time, memory, side channels, the compiler, and whatever else a backend names under
   "The claim leaves out".
 
-How to report a hole: [.github/SECURITY.md](../.github/SECURITY.md).
+How to report a hole: [the security page](https://github.com/omakasekim/Mantis/security/policy) of the repository.

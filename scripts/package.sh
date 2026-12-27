@@ -36,8 +36,12 @@ trap 'rm -rf -- "${work:?}"' EXIT
 folder="$work/$name"
 mkdir -p "$folder/docs"
 cp "$TARGET/$target/release/mantis" "$folder/"
-cp README.md CHANGELOG.md LICENSE THIRD-PARTY-NOTICES.txt "$folder/"
-cp docs/*.md "$folder/docs/"
+cp README.md CHANGELOG.md CONTRIBUTING.md LICENSE THIRD-PARTY-NOTICES.txt "$folder/"
+for f in docs/*.md; do
+    # What is not in the archive is in the repository.
+    sed "s#](\.\./crates/#](https://github.com/omakasekim/Mantis/blob/v$version/crates/#g" "$f" >"$folder/$f"
+done
+python3 -I scripts/gate-scan.py links "$folder"
 cp scripts/install.sh "$folder/"
 mkdir -p "$out"
 # Without the name of whoever packs it.
@@ -52,6 +56,17 @@ python3 -I scripts/gate-scan.py names "$out/$name.tar.gz"
 # As somebody would who has just downloaded it.
 mkdir "$work/new" "$work/home"
 tar -C "$work/new" -xzf "$out/$name.tar.gz"
+if [ "$system" = macos ]; then
+    # With the mark that a browser leaves: it says what to do, before macOS refuses it with a window.
+    cp -R "$work/new/$name" "$work/marked"
+    xattr -w com.apple.quarantine "0083;00000000;Browser;" "$work/marked/mantis"
+    if said=$(env -i HOME="$work/home" PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$work/marked/install.sh" 2>&1); then
+        echo "package: install.sh does not notice that macOS will block the program" >&2
+        exit 1
+    fi
+    grep -q "xattr -dr com.apple.quarantine .*/marked" <<<"$said"
+    [ ! -e "$work/home/.local" ]
+fi
 env -i HOME="$work/home" PATH="/usr/bin:/bin:/usr/sbin:/sbin" TMPDIR="$work" "$work/new/$name/install.sh"
 env -i HOME="$work/home" PATH="$work/home/.local/bin:$PATH" TMPDIR="$work" ELAN_HOME="${ELAN_HOME:-$HOME/.elan}" \
     scripts/smoke.sh "$version"

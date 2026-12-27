@@ -55,25 +55,27 @@ circuit and more. Each has a right candidate and wrong ones, so that you can see
 
 ## Install
 
-From a [release](https://github.com/omakasekim/Mantis/releases/latest), into `~/.local`, without sudo
-(`./install.sh --uninstall` removes it):
+From a [release](https://github.com/omakasekim/Mantis/releases/latest), for macOS on Apple silicon and for Linux on x86-64 and
+arm64. It goes into `~/.local`, without sudo, and `./install.sh --uninstall` removes it:
 
 ```sh
 tar xzf mantis-*.tar.gz && cd mantis-*/
+xattr -dr com.apple.quarantine .   # macOS only, after a download by a browser: Apple has not signed Mantis
 ./install.sh
 ```
 
-From source, with [Rust](https://rustup.rs) 1.90 or newer and a C compiler:
+From source, on others too, with [Rust](https://rustup.rs) 1.90 or newer and a C compiler:
 
 ```sh
 git clone https://github.com/omakasekim/Mantis && cd Mantis
 scripts/install.sh
 ```
 
-A checker you need as well: **z3** 4.8 or newer for `evm` (`brew install z3`), a release of
-[**Verus**](https://github.com/verus-lang/verus/releases) for `verus`, or **Lean** 4.33.1 or newer for `lean` (from
-[elan](https://github.com/leanprover/elan)). `aeneas` needs [more](docs/aeneas.md). `mantis doctor` says what is there and
-how to get the rest:
+You need a checker as well. One is enough, and the smallest is **z3** 4.8 or newer for `evm` (`brew install z3` or
+`apt install z3`). The others are a release of [**Verus**](https://github.com/verus-lang/verus/releases) for `verus`, **Lean**
+4.33.1 or newer for `lean` (from [elan](https://github.com/leanprover/elan)), and [several things](docs/aeneas.md) for `aeneas`.
+On Linux, `bubblewrap` keeps agents and candidates from changing your files. `mantis doctor` says what is there and how to get
+the rest. With all of them:
 
 ```
 $ mantis doctor
@@ -135,7 +137,8 @@ function balanceOf(address who) returns (uint256 value)
 otherwise reverts
 ```
 
-Approve it, and have the code in `candidate` checked. It takes a few seconds. (Here and below, `…` stands for what was cut.)
+Approve it: Mantis shows it once more and asks for the first characters of its hash. Then have the code in `candidate` checked,
+which takes a few seconds. (Here and below, `…` stands for what was cut.)
 
 ```
 $ mantis spec approve
@@ -227,7 +230,7 @@ only the proof is asked for. Here is an ERC-20 token, as the Solidity compiler h
 ```sh
 solc --optimize --bin-runtime -o . Coin.sol
 mantis init coin --code Coin.bin-runtime
-cd coin
+cd coin                      # name your agent in its mantis.toml, as above
 mantis spec draft --from ../Coin.sol "An ERC-20 token. The owner can mint, and everybody can burn what is theirs."
 ```
 

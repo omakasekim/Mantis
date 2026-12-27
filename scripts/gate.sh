@@ -15,6 +15,7 @@
 #   fmt       rustfmt changes nothing
 #   stubs     no unfinished code, no forbidden placeholder, no test that is switched off
 #   names     no home path, user or computer name in the sources, and no file among them that git ignores
+#   links     every link in the documents leads to a file or a heading that is there
 #   notices   THIRD-PARTY-NOTICES.txt is up to date
 #   clippy    no warning, tests included
 #   tests     every test. The counts are what each program reports; one that ends without a report has failed
@@ -35,7 +36,7 @@ cannot() {
     exit 2
 }
 
-ALL="fmt stubs names notices clippy tests release package"
+ALL="fmt stubs names links notices clippy tests release package"
 only="" skip="" need="" package=0 out="$ROOT/dist"
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -109,6 +110,7 @@ part_fmt() {
 scan() { python3 -I scripts/gate-scan.py "$@"; }
 part_stubs() { scan stubs; local rc=$?; say "$(if [ $rc = 0 ]; then last; else head -1 "$LOGS/$PART.log"; fi)"; return $rc; }
 part_names() { scan names; local rc=$?; say "$(if [ $rc = 0 ]; then last; else head -1 "$LOGS/$PART.log"; fi)"; return $rc; }
+part_links() { scan links; local rc=$?; say "$(if [ $rc = 0 ]; then last; else head -1 "$LOGS/$PART.log"; fi)"; return $rc; }
 part_notices() {
     scripts/gen-notices.py --check && { say "up to date"; return 0; }
     say "THIRD-PARTY-NOTICES.txt is out of date, or a licence is missing (scripts/gen-notices.py)"

@@ -40,6 +40,13 @@ else
     echo "install: there is no program beside this script" >&2
     exit 1
 fi
+# macOS does not start what a browser has downloaded and Apple has not signed. Whether to trust it is not for a script to say.
+if [ "$(uname -s)" = Darwin ] && xattr -p com.apple.quarantine "$program" >/dev/null 2>&1; then
+    echo "install: macOS has marked this as a download, and will not start it, because Apple has not signed it." >&2
+    echo "Compare the archive with its SHA-256 on the page of the release. If you trust it, remove the mark and try again:" >&2
+    printf '  xattr -dr com.apple.quarantine %q\n' "$here" >&2
+    exit 1
+fi
 "$program" --version >/dev/null || { echo "install: the program does not run on this system" >&2; exit 1; }
 
 mkdir -p "$(dirname "$bin")"

@@ -5,6 +5,8 @@
   scripts/gate-scan.py names [PATH...] this computer's names in the sources, or in PATH: files and folders,
                                        archives (.tar.gz, .zip, .gz) included. Among the sources also files
                                        that git ignores: they would be missing from the release
+  scripts/gate-scan.py links [DIR]     links in the documents to a file or a heading that is not there; with DIR
+                                       in the documents of that folder, and nothing outside of it counts as there
   scripts/gate-scan.py tests LOG CODE  the output of `cargo test -- --show-output` and its exit code: what
                                        failed, ended without a report, or was not tested; the last line sums up
 
@@ -206,6 +208,42 @@ CRASHED = re.compile(r"  process didn't exit successfully: .*(\(.*\))$")
 SKIPPED = re.compile(r"^\s*(not tested: .*)", re.I)
 
 
+def headings(path):
+    """The names by which GitHub makes the headings of a document reachable."""
+    text = re.sub(r"^```.*?^```", "", path.read_text(encoding="utf-8"), flags=re.M | re.S)
+    names, seen = set(), {}
+    for h in re.findall(r"^#{1,6} +(.*?) *$", text, re.M):
+        h = re.sub(r"[^\w\- ]", "", re.sub(r"\[([^]]*)\]\([^)]*\)", r"\1", h)).lower().replace(" ", "-")
+        n = seen[h] = seen.get(h, -1) + 1
+        names.add(f"{h}-{n}" if n else h)
+    return names
+
+
+def links(args):
+    root = Path(args[0]).resolve() if args else REPO
+    files = sorted(root.rglob("*.md")) if args else [REPO / n for n in sources()[1] if n.endswith(".md")]
+    found = looked = 0
+    for f in files:
+        for at, l in enumerate(f.read_text(encoding="utf-8").split("\n"), 1):
+            for link in re.findall(r"\]\(([^()\s]+)\)", l):
+                if re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*:", link):
+                    continue
+                looked += 1
+                name, _, heading = link.partition("#")
+                to = (f.parent / name).resolve() if name else f
+                if not (to.exists() and to.is_relative_to(root)):
+                    why = "there is no such file"
+                elif heading and heading not in headings(to):
+                    why = "there is no such heading"
+                else:
+                    continue
+                found += 1
+                print(f"{f.relative_to(root)}:{at}: {why}: {link}")
+    if not found:
+        print(f"{looked} links in {len(files)} documents lead to a file or a heading that is there")
+    return 1 if found else 0
+
+
 def program(m):
     """`mantis tests/examples.rs`, from the line in which cargo says what it starts."""
     if m[3]:
@@ -265,6 +303,8 @@ def main(args):
         return stubs()
     if args[:1] == ["names"]:
         return scan_names(args[1:])
+    if args[:1] == ["links"] and len(args) <= 2:
+        return links(args[1:])
     if args[:1] == ["tests"] and len(args) == 3:
         return tests(args[1], args[2])
     print(__doc__.strip())

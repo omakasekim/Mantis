@@ -26,7 +26,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: scripts/gate.sh --only fmt,stubs,names,notices
+      - run: scripts/gate.sh --only fmt,stubs,names,links,notices
       - run: shellcheck scripts/*.sh
 
   dependencies:
