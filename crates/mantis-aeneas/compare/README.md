@@ -15,7 +15,7 @@ this and nothing else.** The list belongs to one release of Aeneas, named in its
 
 ## What it found
 
-1,459 functions with 13,489 calls, with numbers at the edges of all twelve integer types. In the tested release these differ:
+1,460 functions with 13,493 calls, with numbers at the edges of all twelve integer types. In the tested release these differ:
 
 | Rust | Aeneas | Mantis |
 |---|---|---|
@@ -26,8 +26,10 @@ this and nothing else.** The list belongs to one release of Aeneas, named in its
 | `s.contains(&x)` asks `y == x` for each `y` in `s` | asks `x == y` | refuses it with an `impl PartialEq` of the program, and in a generic function |
 | `==` of two `Vec` asks `!=` of what is in them | asks `==` | refuses a function `ne` of the program |
 | `step_by(3)` passes over two values when it is asked for the next one | does that one call earlier | refuses it with an `impl Iterator` of the program, and in a generic function |
+| after `give(&mut s)`, `s` is what it was, with `fn give<T>(_x: T) -> (u32, u32)` | `s` is the second number of the pair | refuses everything in the place of a type parameter through which something else can be changed |
 
-They are marked with `differs` and tested to differ, so that a release that corrects one is noticed.
+All are marked with `differs` and tested to differ, so that a release that corrects one is noticed. The last one is about the
+translation of a call and not about the library.
 
 ## A new function
 

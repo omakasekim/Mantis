@@ -2231,6 +2231,20 @@ pub fn own_take_three(n: u32) -> u32 {
     s
 }
 
+// What a generic function gets, and could change.
+
+fn give<T>(_x: T) -> (u32, u32) {
+    (0, 1)
+}
+
+// differs: what is changed through a type parameter
+// calls: 0 | 1 | 9 | MAX
+pub fn borrow_for_a_type(n: u32) -> u32 {
+    let mut s = n;
+    let _ = give(&mut s);
+    s
+}
+
 // What depends on the computer or on the way a program is built.
 
 // differs: Aeneas forgets that a Vec has a largest size

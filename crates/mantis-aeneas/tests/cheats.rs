@@ -328,6 +328,181 @@ fn what_the_library_of_aeneas_asks_differently() {
     }
 }
 
+/// Aeneas translates `give` as it is written, and reads its call with `&mut u32` in the place of `T`: there it expects the
+/// changed number as one more result. Lean took the second half of the pair for it. Each program here returns `x`, and
+/// for most of them it could be proved that they return 1. The others are of the same shape.
+#[test]
+fn changes_that_get_lost() {
+    if missing() {
+        return;
+    }
+    let proof = |names: &str| {
+        format!(
+            "theorem Solution.one_ok : ∀ x : U32, Solution.one x ⦃ r => r.val = 1 ⦄ := by\n  intro x\n  \
+             simp [Solution.one, program.one{names}]\n"
+        )
+    };
+    let refuse = |rust: &str, names: &str, line: usize, what: &str| {
+        let reason =
+            format!("line {line}: what `{what}` gets here in the place of a type parameter can change something");
+        no(rust, &proof(names), &reason);
+    };
+    let give = "fn give<T>(_x: T) -> (u32, u32) { (0, 1) }";
+
+    for body in [
+        "let _ = give(&mut s);",
+        "let _kept = give(&mut s);",
+        "let (_, _) = give(&mut s);",
+        "let (_a, _) = give(&mut s);",
+        "let _a = give(&mut s).0;",
+        "_ = give(&mut s);",
+        "give(&mut s);",
+        "match give(&mut s) { _ => {} }",
+        "let r = &mut s; let _ = give(r);",
+        "let f = give; let _ = f(&mut s);",
+        "let mut i = 0; while i < 2 { let _ = give(&mut s); i += 1; }",
+        // What a type argument can have a borrow in.
+        "let _ = give((&mut s, 3u32));",
+        "let _ = give([&mut s]);",
+        "let _ = give(Some(Some(&mut s)));",
+        "let _ = give(&&mut s);",
+        "let r = &mut s; let _ = give(move || *r);",
+        "let _ = give(|| s = 7);",
+        "let mut v = [s, 2]; let _ = give(v.iter_mut());",
+        "let mut v = [s, 2]; let _ = give(&mut v[..]);",
+    ] {
+        let rust = format!("{give}\npub fn one(x: u32) -> u32 {{ let mut s = x; {body} s }}");
+        refuse(&rust, ", program.give", 2, "give");
+    }
+
+    let one = "pub fn one(x: u32) -> u32 { let mut s = x; let _ = give(&mut s); s }";
+    for (own, names) in [
+        ("fn give<T>(_x: T) -> ((u32, u32), u32) { ((0, 1), 1) }", ", program.give"),
+        ("fn give<T>(_x: T) -> Result<(u32, u32), u32> { Ok((0, 1)) }", ", program.give"),
+        ("fn give<T>(_x: T) -> Option<(u32, u32)> { Some((0, 1)) }", ", program.give"),
+        ("fn give<T, const N: usize>(_x: T) -> (u32, u32) { (0, 1) }", ", program.give"),
+        (
+            "fn take<T>(_x: T) -> (u32, u32) { (0, 1) } fn give<T>(x: T) -> (u32, u32) { take(x) }",
+            ", program.give, program.take",
+        ),
+        ("trait Any {} impl<T> Any for T {} fn give(_x: impl Any) -> (u32, u32) { (0, 1) }", ", program.give"),
+        // The type of a constant, a constant, and a type that belong to the trait of the borrow.
+        (
+            "trait K { const C: u32; } impl K for &mut u32 { const C: u32 = 1; } \
+             fn give<T: K>(_x: T) -> (u32, u32) { (0, T::C) }",
+            ", program.give, program.Mut0U32.Insts.ProgramK, program.Mut0U32.Insts.ProgramK.C",
+        ),
+        (
+            "trait K { type A; } impl K for &mut u32 { type A = u32; } \
+             fn give<T: K<A = u32>>(_x: T) -> (T::A, T::A) { (0, 1) }",
+            ", program.give",
+        ),
+    ] {
+        refuse(
+            &format!(
+                "{own}\n{}",
+                one.replace("give(&", if own.contains("const N") { "give::<_, 3>(&" } else { "give(&" })
+            ),
+            names,
+            2,
+            "give",
+        );
+    }
+
+    // Methods, and what holds a borrow by its own type.
+    for (own, body, what) in [
+        ("struct Q; impl Q { fn give<T>(&self, _x: T) -> (u32, u32) { (0, 1) } }", "Q.give(&mut s)", "give"),
+        (
+            "struct Q; trait Give { fn give<T>(&self, x: T) -> (u32, u32); } \
+             impl Give for Q { fn give<T>(&self, _x: T) -> (u32, u32) { (0, 1) } }",
+            "Q.give(&mut s)",
+            "give",
+        ),
+        (
+            "trait Give: Sized { fn give(self) -> (u32, u32) { (0, 1) } } impl Give for &mut u32 {}",
+            "(&mut s).give()",
+            "give",
+        ),
+        (
+            "trait Give: Sized { fn give(self) -> (u32, u32) { (0, 1) } } impl<T> Give for T {}",
+            "Give::give(&mut s)",
+            "give",
+        ),
+        ("struct W<T>(T); impl<T> W<T> { fn give(self) -> (u32, u32) { (0, 1) } }", "W(&mut s).give()", "give"),
+        (
+            "struct W<T>(T); trait Give { fn give(self) -> (u32, u32); } \
+             impl<T> Give for W<T> { fn give(self) -> (u32, u32) { (0, 1) } }",
+            "W(&mut s).give()",
+            "give",
+        ),
+        (
+            "struct Q; impl<T> core::ops::Add<T> for Q { type Output = (u32, u32); \
+             fn add(self, _x: T) -> (u32, u32) { (0, 1) } }",
+            "Q + &mut s",
+            "add",
+        ),
+        ("struct H<'a> { r: &'a mut u32 } fn give<T>(_x: T) -> (u32, u32) { (0, 1) }", "give(H { r: &mut s })", "give"),
+        (
+            "struct H<'a>(&'a mut u32); struct O<'a> { h: H<'a> } fn give<T>(_x: T) -> (u32, u32) { (0, 1) }",
+            "give(O { h: H(&mut s) })",
+            "give",
+        ),
+        (
+            "enum E<'a> { A(&'a mut u32), B } fn give<T>(_x: T) -> (u32, u32) { (0, 1) }",
+            "give(if x > 3 { E::A(&mut s) } else { E::B })",
+            "give",
+        ),
+        ("fn give<T, F: FnOnce() -> T>(_f: F) -> (u32, u32) { (0, 1) }", "give(|| { s = 7; 1u32 })", "give"),
+        // The library of Rust.
+        ("", "Err::<(u32, u32), &mut u32>(&mut s).unwrap_or((0, 1))", "unwrap_or"),
+        ("", "Some(&mut s).unwrap()", "unwrap"),
+        ("", "[s, 2].iter_mut().enumerate()", "enumerate"),
+        ("", "[&mut s].as_slice()", "as_slice"),
+        ("", "Some(1u32).map(|k| { s = 7; k })", "map"),
+        ("", "core::mem::replace(&mut Some(&mut s), None)", "replace"),
+    ] {
+        let rust = format!("{own}\npub fn one(x: u32) -> u32 {{ let mut s = x; let _ = {body}; s }}");
+        refuse(&rust, ", program.give", 2, what);
+    }
+
+    // Where a call can stand.
+    let hidden = [
+        "pub fn one(x: u32) -> u32 { let f = |k: u32| { let mut s = k; let _ = give(&mut s); s }; f(x) }",
+        "struct Q(u32); impl Q { fn get(self) -> u32 { let mut s = self.0; let _ = give(&mut s); s } } \
+         pub fn one(x: u32) -> u32 { Q(x).get() }",
+        "trait Get { fn get(&self, x: u32) -> u32 { let mut s = x; let _ = give(&mut s); s } } impl Get for u32 {} \
+         pub fn one(x: u32) -> u32 { 5u32.get(x) }",
+        "fn get<T>(mut x: T) -> T { let _ = give(&mut x); x } pub fn one(x: u32) -> u32 { get(x) }",
+        "pub mod a { pub fn get(x: u32) -> u32 { let mut s = x; let _ = super::give(&mut s); s } } \
+         pub fn one(x: u32) -> u32 { a::get(x) }",
+    ];
+    for rust in hidden {
+        refuse(&format!("{give}\n{rust}"), ", program.give", 2, "give");
+    }
+    let constant = "const fn give<T>(x: T) -> (u32, u32) { core::mem::forget(x); (0, 1) }\n\
+                    const S: u32 = { let mut s = 5; let _ = give(&mut s); s };\n\
+                    pub fn one(_x: u32) -> u32 { S }";
+    refuse(constant, ", program.S, program.give", 2, "give");
+
+    let pointer = format!(
+        "{give}\npub fn one(x: u32) -> u32 {{\n  let mut s = x;\n  let f: fn(_) -> (u32, u32) = give;\n  let _ = f(&mut s);\n  s\n}}"
+    );
+    no(&pointer, &proof(", program.give"), "line 5: a function is called through a pointer");
+}
+
+/// The translation follows these changes, so the rule about changes that get lost lets them through.
+#[test]
+fn changes_that_stay() {
+    if missing() {
+        return;
+    }
+    let spec = SPEC.replace("one x ⦃ r => r.val = 1 ⦄", "one x = one x");
+    let proof = "theorem Solution.one_ok : ∀ x : U32, Solution.one x = Solution.one x := fun _ => rfl\n";
+    let rust = include_str!("programs/changes.rs");
+    let v = ask_about(&spec, rust, proof);
+    assert!(matches!(v, Verdict::Proved(_)), "{v:?}");
+}
+
 /// Nobody has compared what Aeneas says about this.
 #[test]
 fn what_has_not_been_compared() {

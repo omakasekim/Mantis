@@ -88,6 +88,10 @@ pub fn translate(aeneas: &Aeneas, rust: &str, limits: &Limits) -> Result<Transla
         );
         return Err(rejected("the translation does what Rust does", "that is not known", why));
     }
+    if let Some((line, why)) = llbc::change_lost(&read).map_err(odd)? {
+        let why = format!("{PROGRAM}, line {line}: {why}");
+        return Err(rejected("the translation does what Rust does", "that is not known", why));
+    }
     let mark = Mark::of(rust);
     let other = llbc::renamed(&llbc, &read, &mark).map_err(odd)?;
     let first = lean(aeneas, &dir, "first", &llbc, limits)?;

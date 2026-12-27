@@ -64,6 +64,10 @@ Rules:
   This is not: `HashMap`, `String`, `pow`, `abs_diff`, `count_ones`, `try_into`; `first`, `last`, `windows`, `sort` and
   `binary_search` of a slice; `pop`, `remove` and `clear` of a `Vec`; `for x in v` with a `Vec` or an array by value or
   as `&v`; `map`, `filter`, `sum`, `min`, `any`, `fold` of an iterator. A loop with an index does all of these.
+- Nothing that can change something else stands in the place of a type parameter, because Aeneas can lose the change: no
+  `&mut`, no value with one in it, no closure that changes a variable outside of it. So write
+  `match v.get_mut(i) { Some(x) => *x = 1, None => {} }` and not `v.get_mut(i).unwrap()` or `v.get_mut(i)?`, and give a
+  function only closures that read. A parameter `&mut T` is fine, as in `core::mem::swap(&mut a, &mut b)`.
 - Arithmetic is between values: for `x: &u32`, write `*x * 3` and not `x * 3`. No `match` on a `char`, no `==` of texts and
   no `break` out of a loop around the inner one.
 - After `%` for signed numbers there has to be a literal such as `10`, or a constant that is one. A range of signed numbers

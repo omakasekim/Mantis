@@ -44,15 +44,24 @@ The candidate is `program.rs`, with `pub fn add(a: u64, b: u64, m: u64) -> u64`,
    written out in full, and Mantis has the program translated a second time, with a mark at each name that the program chose, which
    nothing else can have. The judge then goes through what Lean made of both files. It has to be the same, definition by definition;
    if not, the candidate hears which name was taken for which.
-5. **Rust's library.** Aeneas does not translate it. It has descriptions of it, written by hand in Lean, and not all of them are
+5. **Changes.** Aeneas translates a function once, as it is written: what it may change through a `&mut` in its parameters is one
+   more result of it. A call, though, is read with the types of that call. With `fn give<T>(_x: T) -> (u32, u32) { (0, 1) }`, the
+   translation of `give(&mut s)` expects the new `s` as one more result, which `give` does not have, and Lean took the second half of
+   the pair for it: `s` was 1. So nothing through which something else can be changed may stand in the place of a type parameter: no
+   `&mut`, no value with one in it (a struct, a tuple, `Option<&mut T>`), and no closure that changes what is outside of it.
+   Whatever is called, a function or method of the program or of Rust's library, Mantis goes by what Charon says about the types
+   of the call, and refuses what Charon does not say clearly, such as a call through a function pointer. That is more than what goes
+   wrong: `v.get_mut(i).unwrap()` is refused too, and `match v.get_mut(i) { Some(x) => .., None => .. }` is the way to write it. A
+   parameter `&mut T` is translated as it is, so `core::mem::swap(&mut a, &mut b)`, `v.push(x)` and `for x in v.iter_mut()` are fine.
+6. **Rust's library.** Aeneas does not translate it. It has descriptions of it, written by hand in Lean, and not all of them are
    right. So the judge goes through everything that the functions which are asked for rest on, and refuses the program if there is
    something of the library of Aeneas that has not been compared with Rust itself. Where a comparison found a difference, the
    program is refused with what to write instead: a remainder of signed numbers (unless it is by a literal, as in `x % 10`), a range
    of signed numbers from its end, an `impl Clone` that is not derived, functions `ne` and `fmt` of the program, and `contains` and
    `step_by` with something that has an `impl` in the program.
    [What is compared, and what came out](../crates/mantis-aeneas/compare/README.md)
-6. **`Solution.f`** is defined as the translated `program.f`, for each function that is asked for.
-7. **The way of Lean**, with the specification first, then the translation, then the proofs. A candidate that defines `Solution.f`
+7. **`Solution.f`** is defined as the translated `program.f`, for each function that is asked for.
+8. **The way of Lean**, with the specification first, then the translation, then the proofs. A candidate that defines `Solution.f`
    itself meets a kernel that has this name already. The proofs may rest on the three axioms of Lean's own library and on no other.
 
 The result names the functions that the claims are about, as they begin in Rust. Look at them: `fn f(x: &mut u64)` and
@@ -66,7 +75,7 @@ The result names the functions that the claims are about, as they begin in Rust.
   compared. That is no proof: a difference in a call that nobody thought of would not be noticed. Where the library only claims
   something by an axiom, a proof that uses it is refused. The compiled files of Aeneas and Mathlib are taken as they are by the first
   kernel; the second one, con-ron, checks what the proof uses.
-- The steps 1, 3, 4 and 5 above, which are there because the translation would not always say so when it means something else than the
+- The steps 1 and 3 to 6 above, which are there because the translation would not always say so when it means something else than the
   program. They are in `text.rs`, `llbc.rs` and `written.rs` of `mantis-aeneas`, and in `Gate.lean` of `mantis-lean`.
 
 `program/Program.lean` and `program/how.txt` in a bundle have the translation and the commands that make it again. `recheck.sh`
@@ -82,8 +91,9 @@ checks the proofs about it, not the translation; `mantis recheck` makes the tran
   overflow, and need not hold there.
 - Nothing is said about running out of memory. That includes the panic of a `Vec` that would have more than `isize::MAX` bytes, which
   the translation does not have.
-- Some honest programs are refused: those with a quote, a `\` or a line end in a text, and those with a name that Lean takes for one of
-  its own, such as a type that is called `Unit`. The message says what to change.
+- Some honest programs are refused: those with a quote, a `\` or a line end in a text, those with a name that Lean takes for one of
+  its own, such as a type that is called `Unit`, and those that step 5 refuses though nothing would get lost, such as
+  `v.get_mut(i).is_some()`. The message says what to change.
 - `bv_decide` and `bv_tac` trust compiled code and are refused.
 - A check takes 10 to 20 seconds and up to 4 GB of memory, most of it for loading the library.
 - The CI of this repository does not run this backend, because its tools take 7 GB. Its tests are run by hand, on macOS.
