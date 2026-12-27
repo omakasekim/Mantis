@@ -290,10 +290,20 @@ impl Expr {
 impl std::fmt::Display for Expr {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         let list = |v: &[Expr]| v.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(", ");
-        // Operators inside of operators get parentheses; that is enough to be read right.
-        let part = |e: &Expr| match e.kind {
-            Kind::Bin(..) | Kind::If(..) | Kind::Quant(..) => format!("({e})"),
-            _ => e.to_string(),
+        // Operators inside of operators get parentheses, and so do large numbers, which are shown with some.
+        let part = |e: &Expr| {
+            let s = e.to_string();
+            let several = match e.kind {
+                Kind::Bin(..) | Kind::If(..) | Kind::Quant(..) => true,
+                Kind::Num(_) => s.contains("**"),
+                _ => false,
+            };
+            if several { format!("({s})") } else { s }
+        };
+        // A sign in front is about all of what follows that binds tighter: `-a ** b` is `-(a ** b)`.
+        let first = |e: &Expr| match e.kind {
+            Kind::Not(_) | Kind::Neg(_) | Kind::BitNot(_) => format!("({e})"),
+            _ => part(e),
         };
         match &self.kind {
             Kind::Num(n) if n.bits() > 64 => write!(f, "{}", crate::spec::show_number(n)),
@@ -301,13 +311,14 @@ impl std::fmt::Display for Expr {
             Kind::Str(s) => write!(f, "{s:?}"),
             Kind::Bool(b) => write!(f, "{b}"),
             Kind::Name(n) => write!(f, "{n}"),
-            Kind::Index(a, i) => write!(f, "{}[{i}]", part(a)),
-            Kind::Field(a, n, v) if v.is_empty() => write!(f, "{}.{n}", part(a)),
-            Kind::Field(a, n, v) => write!(f, "{}.{n}({})", part(a), list(v)),
+            Kind::Index(a, i) => write!(f, "{}[{i}]", first(a)),
+            Kind::Field(a, n, v) if v.is_empty() => write!(f, "{}.{n}", first(a)),
+            Kind::Field(a, n, v) => write!(f, "{}.{n}({})", first(a), list(v)),
             Kind::Call(n, v) => write!(f, "{n}({})", list(v)),
             Kind::Not(a) => write!(f, "!{}", part(a)),
             Kind::Neg(a) => write!(f, "-{}", part(a)),
             Kind::BitNot(a) => write!(f, "~{}", part(a)),
+            Kind::Bin(Op::Pow, a, b) => write!(f, "{} ** {}", first(a), part(b)),
             Kind::Bin(op, a, b) => write!(f, "{} {} {}", part(a), op.sign(), part(b)),
             Kind::If(c, a, b) => write!(f, "if {c} then {a} else {b}"),
             Kind::Quant(all, n, t, r, b) => {
@@ -1268,6 +1279,26 @@ mod tests {
         assert_eq!(strip("a - b - c"), strip("(a - b) - c"));
         assert_eq!(strip("a ==> b ==> c"), strip("a ==> (b ==> c)"));
         assert_eq!(strip("-a ** b"), strip("-(a ** b)"));
+    }
+
+    /// What a proof says it has shown is read by somebody.
+    #[test]
+    fn what_is_shown_means_the_same() {
+        let shown = |s: &str| Parser::new(s, Pos::default()).unwrap().only_expr().unwrap().to_string();
+        for (text, want) in [
+            ("(-a) ** 2", "(-a) ** 2"),
+            ("-(a ** 2)", "-(a ** 2)"),
+            ("-2 ** 255", "-(2 ** 255)"),
+            ("(~a) ** b == 1", "((~a) ** b) == 1"),
+            ("a ** -b", "a ** -b"),
+            ("-a * b", "-a * b"),
+            ("a / 0xffffffffffffffffffffffffffffffff", "a / (2**128 - 1)"),
+            ("0x100000000000000000000000000000000 ** 2", "(2**128) ** 2"),
+            ("f(0xffffffffffffffffffffffffffffffff)", "f(2**128 - 1)"),
+            ("!(forall i in 0..a - 1: i < b) && c", "!(forall uint256 i in 0..(a - 1): i < b) && c"),
+        ] {
+            assert_eq!(shown(text), want);
+        }
     }
 
     #[test]
