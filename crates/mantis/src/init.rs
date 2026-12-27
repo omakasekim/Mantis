@@ -70,7 +70,7 @@ axioms = []
 #
 # [[agent]]
 # name = "gemini"
-# command = ["gemini", "-p", "{{prompt}}"]
+# command = ["agy", "--mode", "plan", "--sandbox", "-p", "{{prompt}}"]
 # branches = 2        # so many attempts side by side
 # time = "10m"        # for one answer
 

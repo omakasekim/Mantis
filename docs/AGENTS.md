@@ -13,13 +13,13 @@ There are two ways to work together:
 
 ```toml
 [[agent]]
-name = "gemini"                         # for the log and the report
-command = ["gemini", "-p", "{prompt}"]  # no shell reads it; each part is one argument
-branches = 2                            # so many attempts side by side (default 1)
-time = "10m"                            # for one answer
-format = "text"                         # or "json"
-hints = "Prefer BitVec lemmas."         # more for its prompt; not part of the task, needs no approval
-protect = true                          # the project is read-only for it (see below)
+name = "gemini"                    # for the log and the report
+command = ["agy", "--mode", "plan", "--sandbox", "-p", "{prompt}"]   # no shell; each part is one argument
+branches = 2                       # so many attempts side by side (default 1)
+time = "10m"                       # for one answer
+format = "text"                    # or "json"
+hints = "Prefer BitVec lemmas."    # more for its prompt; not part of the task, needs no approval
+protect = true                     # the project is read-only for it (see below)
 ```
 
 The prompt comes
@@ -39,6 +39,10 @@ proof ends the run.
 With `protect` the command cannot change files of the project (`sandbox-exec` on macOS, `bwrap` on Linux). An agent that
 starts a sandbox of its own may not work inside another one: set `protect = false` for it. The run does not depend on it,
 see [SECURITY.md](SECURITY.md).
+
+Use the mode of your agent in which it asks for no permission and changes nothing. The prompt says that only what it prints is
+read; an agent that tries to run commands all the same, and is not allowed to, ends without an answer, which counts as a failure
+of the command.
 
 ## The prompt
 
@@ -145,3 +149,11 @@ schemas; arguments that are not in them are refused. No tool approves or changes
 
 A result comes as `structuredContent` and as the same JSON in a text. `proved` from `verify_file` is about the approved
 task, whose hash is in the result.
+
+## Tried with a real model
+
+@TABLE@
+
+These are small tasks, one run each, and one model: enough to see that prompts, answers and feedback work, not enough to say how
+often it succeeds. Before the prompt said that nobody looks at commands, the model tried to run some and gave no answer.
+The tests in the repository use scripted agents, because they have to run without an account.

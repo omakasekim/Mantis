@@ -154,25 +154,28 @@ Name an agent in `mantis.toml`:
 
 ```toml
 [[agent]]
-name = "codex"
-command = ["codex", "exec", "--skip-git-repo-check", "-"]
-protect = false     # it brings a sandbox of its own
+name = "gemini"
+command = ["agy", "--mode", "plan", "--sandbox", "-p", "{prompt}"]
 ```
 
-`mantis prove` asks it, checks its answer, and asks again with what was wrong, until there is a proof or a limit is reached. In
-this run the agent was a script that sends the wrong token first and the right one after the counterexample:
+`mantis prove` asks it, checks its answer, and asks again with what was wrong, until there is a proof or a limit is reached. This
+is a run with a Gemini model on the example `verus/varint`, numbers in LEB128 with a proof that decoding gives back what was
+encoded. The first answer did not compile, the second one lacked a step in the proof:
 
 ```
 $ mantis prove
-run 20261227-121416572-a546 for the task 2c965f1b8f6a74c7
+run 20261227-124539412-25a4 for the task b9a5e4eed7dd2904
 1 branch; protection: the project was read-only for the agents (sandbox-exec)
-[script] 1: asked, about 1525 tokens
-[script] 1: 23 of 25 proved; transfer(address,uint256): ensures 4: (to == caller) ==> (balances[to] == old(balances[to])), on r…
-[script] 2: asked, about 2545 tokens
-[script] 2: proved
+[gemini] 1: asked, about 1283 tokens
+[gemini] 1: 0 of 1 proved; open: Verus accepts the file. error[E0308]: mismatched types --> solution.rs:236:29 | 236 | (x - con…
+[gemini] 2: asked, about 8111 tokens
+[gemini] 2: 0 of 3 proved; open: root::solution::lemma_bytes_build. error: assert_nonlinear_by: resource limit (rlimit) exceede…
+[gemini] 3: asked, about 7526 tokens
+[gemini] 3: proved
 
-Proved: script found it in attempt 2, after 2 attempts and about 4895 tokens.
-The candidate is in /…/token/candidate. `mantis bundle` packs it with its proof.
+Proved: gemini found it in attempt 3, after 3 attempts and about 34986 tokens.
+10 lemmas kept for later proofs.
+The candidate is in /…/verus-varint/candidate. `mantis bundle` packs it with its proof.
 ```
 
 Several agents, or several attempts of one, can work side by side. Everything is written down as it happens: you can kill a
@@ -180,7 +183,7 @@ run at any moment, and `mantis prove --resume` goes on without paying for an ans
 report.html` shows what was tried.
 
 `mantis spec draft "what the code shall do"` has an agent draft the specification too. It counts only after you have
-approved it.
+approved it. [What a real model has made of it](docs/AGENTS.md#tried-with-a-real-model).
 
 To work from inside an agent instead, add `mantis mcp` to its MCP servers. It can then check files, look at goals and try
 tactics by itself: [docs/AGENTS.md](docs/AGENTS.md).
