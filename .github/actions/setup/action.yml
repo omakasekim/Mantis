@@ -1,0 +1,85 @@
+name: Set up
+description: The compiler that releases are built with, the crates of Cargo.lock, and the checkers that the tests start
+
+inputs:
+  rust:
+    description: Version of Rust. This is the only place that names it.
+    default: "1.100.1"
+  checkers:
+    description: '"true" also installs Lean, z3 and, on Linux, bubblewrap'
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Rust
+      shell: bash
+      env:
+        RUST: ${{ inputs.rust }}
+      run: |
+        rustup toolchain install "$RUST" --profile minimal --component clippy,rustfmt --no-self-update
+        rustup default "$RUST"
+        rustc -vV
+
+    # Only what was downloaded. Everything is compiled anew.
+    - name: Downloaded crates
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+        key: crates-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: crates-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Crates
+      shell: bash
+      run: cargo fetch --locked --quiet
+
+    - name: Lean
+      if: inputs.checkers == 'true'
+      shell: bash
+      env:
+        ELAN: v4.5.0
+        LEAN: leanprover/lean4:v4.33.1
+      run: |
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          macOS-ARM64) triple=aarch64-apple-darwin sum=168e74a381e01c4d6d322f04dc72ab08fec416cbfb3aaa7805f209231f61acf6 ;;
+          Linux-X64) triple=x86_64-unknown-linux-gnu sum=797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4 ;;
+          Linux-ARM64) triple=aarch64-unknown-linux-gnu sum=bcbd317af7c5b6a14c55cbaa601045f4bd2513ec36ae38cc0764bd894e270695 ;;
+          *) echo "no elan for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+        esac
+        cd "$RUNNER_TEMP"
+        curl -fsSL --retry 3 -o elan.tar.gz \
+          "https://github.com/leanprover/elan/releases/download/$ELAN/elan-$triple.tar.gz"
+        echo "$sum  elan.tar.gz" | shasum -a 256 -c -
+        tar -xzf elan.tar.gz
+        ./elan-init -y --default-toolchain "$LEAN"
+        echo "$HOME/.elan/bin" >>"$GITHUB_PATH"
+
+    # From PyPI, because the archives of the z3 project need a newer glibc than these computers have.
+    - name: z3
+      if: inputs.checkers == 'true'
+      shell: bash
+      run: |
+        cat >"$RUNNER_TEMP/z3.txt" <<'LIST'
+        z3-solver==5.5.0.0 \
+          --hash=sha256:e891d3a0e31f5899d3beed8345b4565787cb59d9e2bb205ec86a776674096e89 \
+          --hash=sha256:fd14a8733748c4e5a6f8aa458ab592753436c97ee0900a17bcfd6f618bc7d060 \
+          --hash=sha256:c5b8e9128dc835a341ab603541e8439af2c8643ee90900f77dc37e8edd6442f4
+        LIST
+        python3 -m venv "$RUNNER_TEMP/z3"
+        "$RUNNER_TEMP/z3/bin/pip" install --quiet --only-binary :all: --require-hashes -r "$RUNNER_TEMP/z3.txt"
+        mkdir -p "$HOME/.local/bin"
+        ln -sf "$RUNNER_TEMP/z3/bin/z3" "$HOME/.local/bin/z3"
+        echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+        "$HOME/.local/bin/z3" --version
+
+    # Ubuntu lets nobody but root make the namespaces that a sandbox needs, unless it is told to.
+    - name: bubblewrap
+      if: inputs.checkers == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -yq --no-install-recommends bubblewrap
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        bwrap --unshare-all --ro-bind / / -- true

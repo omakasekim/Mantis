@@ -148,9 +148,9 @@ impl State {
                 b.step = Step::Ask;
                 b.history.push(format!("{attempt}: could not be read, {}", line(why, 200)));
             }
-            Event::Checked { branch, attempt, candidate_hash, proved, failed, total, refuted, forbidden, .. }
-                if *branch < known =>
-            {
+            Event::Checked {
+                branch, attempt, candidate_hash, proved, failed, total, said, refuted, forbidden, ..
+            } if *branch < known => {
                 let b = &mut self.branches[*branch];
                 b.step = Step::Ask;
                 b.unusable = None;
@@ -183,6 +183,9 @@ impl State {
                     });
                 } else if let Some(f) = failed.first().filter(|f| *f != WHOLE) {
                     what.push_str(&format!("; open: {}", line(f, 100)));
+                }
+                if refuted.is_none() && !said.is_empty() {
+                    what.push_str(&format!(". {said}"));
                 }
                 if let Some(f) = forbidden {
                     what = format!("forbidden, {}", line(f, 200));
@@ -682,6 +685,7 @@ impl Work<'_> {
             verdict,
             failed,
             total,
+            said,
             refuted,
             judgement,
             forbidden: forbidden @ None,
@@ -698,6 +702,7 @@ impl Work<'_> {
                 proved,
                 failed,
                 total,
+                said,
                 millis,
                 forbidden,
                 refuted,
@@ -745,6 +750,10 @@ impl Work<'_> {
             proved,
             failed,
             total: obligations.len(),
+            said: match &verdict {
+                Verdict::Rejected { feedback, .. } => line(feedback, 200),
+                _ => String::new(),
+            },
             millis: now_ms().saturating_sub(began),
             refuted,
             judgement,

@@ -3,10 +3,12 @@
 //! A backend that is not installed is left out and named, unless MANTIS_TEST_NEED (names with commas) says
 //! that it must be there.
 
-use std::path::Path;
-use std::process::Command;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use mantis::init::{Example, examples};
+use serde_json::{Value, json};
 
 struct Out {
     code: Option<i32>,
@@ -76,4 +78,86 @@ fn all_of(backend: &str) {
 #[test]
 fn lean() {
     all_of("lean");
+}
+
+/// A project from an example, approved, whose agent is a shell script.
+fn approved(d: &Path, example: &str, agent: &str) -> (PathBuf, PathBuf, String) {
+    let (home, p) = (d.join("home"), d.join("p"));
+    assert_eq!(mantis(d, &home, &["init", "p", "--example", example]).code, Some(0));
+    let toml = std::fs::read_to_string(p.join("mantis.toml")).unwrap();
+    std::fs::write(d.join("agent.sh"), agent).unwrap();
+    let command = format!("[[agent]]\nname = \"script\"\ncommand = [\"/bin/sh\", {:?}]\n", d.join("agent.sh"));
+    std::fs::write(p.join("mantis.toml"), toml + "\n" + &command).unwrap();
+    let hash = mantis(&p, &home, &["spec", "hash"]).text.trim().to_string();
+    assert_eq!(mantis(&p, &home, &["spec", "approve", "--hash", &hash]).code, Some(0));
+    (home, p, hash)
+}
+
+/// An agent that is wrong first, reads what the checker says, and is right then: from the question to a bundle
+/// that stands on its own.
+#[test]
+fn a_run_with_lean() {
+    let Some(e) = ready("lean").into_iter().find(|e| e.name == "sum-list") else { return };
+    let d = tempfile::tempdir().unwrap();
+    for (name, folder) in [("good", "good"), ("wrong", "wrong-first-dropped")] {
+        std::fs::write(d.path().join(name), &e.folders[folder]["Solution.lean"]).unwrap();
+    }
+    let agent = format!(
+        "cd {:?}\nif grep -q 'rejected your last candidate'; then f=good; else f=wrong; fi\necho 'Here it is:'\necho \
+         '=== file: Solution.lean'\ncat $f\necho '=== end'\n",
+        d.path()
+    );
+    let (home, p, hash) = approved(d.path(), "lean/sum-list", &agent);
+    let o = mantis(&p, &home, &["prove"]);
+    assert_eq!(o.code, Some(0), "{}", o.text);
+    let o = mantis(&p, &home, &["bundle", "-o", "b.mantis"]);
+    assert_eq!(o.code, Some(0), "{}", o.text);
+    let o = mantis(&p, &home, &["recheck", "--task-hash", &hash, "b.mantis"]);
+    assert_eq!(o.code, Some(0), "{}", o.text);
+    let o = mantis(&p, &home, &["report"]);
+    assert!(o.code == Some(0) && o.text.contains("unsolved goals"), "{}", o.text);
+    let o = mantis(&p, &home, &["lemmas", "list"]);
+    assert!(o.code == Some(0) && o.text.contains("sum"), "{}", o.text);
+}
+
+/// The two tools that only a proof assistant can offer.
+#[test]
+fn goals_and_tactics_with_lean() {
+    if ready("lean").is_empty() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (home, p, _) = approved(d.path(), "lean/select", "");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mantis"))
+        .arg("mcp")
+        .current_dir(&p)
+        .env("MANTIS_HOME", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut call = |name: &str, args: Value| -> Value {
+        let ask =
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+        writeln!(child.stdin.as_mut().unwrap(), "{ask}").unwrap();
+        let mut l = String::new();
+        out.read_line(&mut l).unwrap();
+        let a: Value = serde_json::from_str(&l).unwrap();
+        assert_ne!(a["result"]["isError"], json!(true), "{a}");
+        a["result"]["structuredContent"].clone()
+    };
+    let files = json!({"Solution.lean": "import Spec\n\nnamespace Solution\n\ndef select (c a b : BitVec 32) : BitVec 32 :=\n  if c = 0 then b else a\n\ntheorem select_ok (c a b : BitVec 32) : select c a b = if c = 0 then b else a := by\n  sorry\n\nend Solution\n"});
+    let v = call("verify_file", json!({"files": files}));
+    assert_eq!(v["verdict"], "rejected");
+    let g = call("get_goal_state", json!({"files": files, "line": 9})).to_string();
+    assert!(g.contains("select c a b = if c = 0"), "{g}");
+    let good = call("check_tactic", json!({"files": files, "hole": 1, "tactic": "rfl"}));
+    let bad = call("check_tactic", json!({"files": files, "hole": 1, "tactic": "omega"}));
+    println!("{g}\n{good}\n{bad}");
+    assert_ne!(good, bad);
+    let done = files["Solution.lean"].as_str().unwrap().replace("sorry", "rfl");
+    assert_eq!(call("verify_file", json!({"files": {"Solution.lean": done}}))["verdict"], "proved");
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
 }

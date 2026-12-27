@@ -1,0 +1,24 @@
+name: Something does not work
+description: A crash, a right candidate that is refused, a command that does not do what it says
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what did you expect?
+      description: With the specification and the candidate, as small as they can be.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: What `mantis doctor` says
+      description: It names the versions. Look it over first, it can show the path of your home folder.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: The output of the command
+      render: text

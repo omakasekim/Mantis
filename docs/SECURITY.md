@@ -1,0 +1,54 @@
+# What Mantis protects, and what it does not
+
+Mantis works with programs that nobody should have to trust: agents that are wrong, stuck, or that take the shortest way to
+a green result. This says what stands in their way, and where it ends.
+
+## What an agent cannot do
+
+**Change what is proved.** A person approves the task: its name, backend, notes, allowed axioms, and the path and text of
+every file of the specification. All of that has one SHA-256 hash. `mantis prove` reads the task once and works with what it
+has in memory, so a change on disk has no effect on the run. After each answer it looks whether specification and approval on
+disk are still the same, and if not, stops everything and calls a person. A candidate that brings its own version of a file of
+the specification is not checked at all.
+
+**Bring in an axiom.** Mantis takes the axioms from the kernel, not from the text of the proof, and compares them with what
+the approved task allows. Any other makes the candidate `forbidden`, stops the run and calls a person. `sorry` is a proof with
+a hole and never counts.
+
+**Get "proved" out of silence.** A timeout, a crash, a lack of memory or an answer that Mantis does not understand is never a
+proof. If the checker itself fails, Mantis says that it cannot answer, which is another result than "not proved".
+
+**Hold up the computer.** An agent command has a time and an output limit, a checker also a memory limit. Both are ended
+together with the programs they have started. A run has limits for attempts, repeats and tokens.
+
+**Reach out of a check.** What an agent writes can be code that runs while it is checked (tactics in Lean, macros). Checkers
+run without network, without your environment, and with write access to a temporary folder only: `sandbox-exec` on macOS,
+bubblewrap on Linux. `mantis doctor` says whether this works on your computer. If it does not, results carry a warning.
+
+## What a person who gets a bundle does not have to believe
+
+`mantis recheck` runs the checker again on the files of the bundle. The manifest, the report, the evidence and the transcript
+decide nothing: they are compared with what is found. It ends with 0 only if the candidate is proved **and** you have said
+which task you expect, by hash (`--task-hash`) or with your own copy of the specification (`--spec`). Otherwise it shows the
+specification and ends with 3, because a perfect proof of the wrong claim is the simplest way to cheat. More in
+[BUNDLES.md](BUNDLES.md).
+
+## Where it ends
+
+- **The specification.** Mantis proves what it says. Whether that is what you want, only you can judge. `mantis spec check`
+  finds contradictions and some empty claims, not all.
+- **The trusted parts.** A bug in a kernel, a solver, the compiler or Mantis can make a wrong proof look right. Each result
+  lists what it trusts, with version and hash. The documents of the backends say what is checked twice.
+- **Agents are not in a prison.** An agent runs as you, with your files, your network and your keys, as it does without
+  Mantis. `protect` only keeps the project read-only for it. A command that brings itself into the background as a new
+  session can outlive its time limit. If you do not trust an agent with your account, run Mantis in a container or as another
+  user.
+- **The approval is a file.** Whoever can write to the project can also write an approval. It shows what was approved, it
+  does not prove who did it. So a run is safe from its agents through `protect` and the comparison after each answer; for
+  everything later, compare the hash with one that you have written down elsewhere, or keep the project in git.
+- **The log.** Each line of a transcript has the hash of the line before, which finds damage and careless changes. Whoever can
+  write the file can also write a new chain.
+- **What the claim leaves out.** Running time, memory, side channels, the compiler, and whatever else a backend names under
+  "The claim leaves out".
+
+How to report a hole: [.github/SECURITY.md](../.github/SECURITY.md).

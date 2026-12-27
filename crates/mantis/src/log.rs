@@ -81,6 +81,9 @@ pub enum Event {
         /// The obligations that are not proved.
         failed: Vec<String>,
         total: usize,
+        /// The beginning of what the checker says, if nothing else tells what is wrong.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        said: String,
         millis: u64,
         /// What the candidate tried that no candidate may. Calls a person and ends the branch.
         #[serde(default, skip_serializing_if = "Option::is_none")]

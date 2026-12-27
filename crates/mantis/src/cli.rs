@@ -93,6 +93,7 @@ enum Command {
     Init(InitArgs),
     /// Say what is installed, what is missing and how to get it
     Doctor {
+        /// Print it as JSON
         #[arg(long)]
         json: bool,
     },
@@ -107,6 +108,7 @@ enum Command {
     Prove(ProveArgs),
     /// List the runs of `prove`
     Runs {
+        /// Print it as JSON
         #[arg(long)]
         json: bool,
     },
@@ -123,11 +125,15 @@ enum Command {
     Mcp,
     /// Print the JSON schemas of what agents send and get
     Schema {
+        /// Which of them
         #[arg(value_enum)]
         what: SchemaKind,
     },
     /// Print the completion script for a shell
-    Completions { shell: clap_complete::Shell },
+    Completions {
+        /// Yours
+        shell: clap_complete::Shell,
+    },
 }
 
 #[derive(Args)]
@@ -157,7 +163,10 @@ enum SpecCommand {
     /// Look for mistakes and contradictions in the specification
     Check,
     /// Explain the language of the specification
-    Guide { backend: Option<String> },
+    Guide {
+        /// Of this backend (default: that of the project)
+        backend: Option<String>,
+    },
     /// Fix the specification: from now on nothing but it is proved
     Approve {
         /// The whole hash, for use without a terminal
@@ -184,6 +193,7 @@ struct CheckArgs {
     /// The folder of the candidate
     #[arg(default_value = "candidate")]
     candidate: PathBuf,
+    /// Print it as JSON
     #[arg(long)]
     json: bool,
     /// For one question to a solver, or one run of a checker (default: from mantis.toml)
@@ -193,12 +203,16 @@ struct CheckArgs {
 
 #[derive(Args)]
 struct FuzzArgs {
+    /// The folder of the candidate
     #[arg(default_value = "candidate")]
     candidate: PathBuf,
+    /// How many inputs to try
     #[arg(long, default_value_t = 10_000)]
     runs: u64,
+    /// The same seed tries the same inputs
     #[arg(long, default_value_t = 0)]
     seed: u64,
+    /// Print it as JSON
     #[arg(long)]
     json: bool,
 }
@@ -233,6 +247,7 @@ enum Form {
 struct ReportArgs {
     /// The run (default: the last one)
     run: Option<String>,
+    /// Markdown, JSON or one HTML page
     #[arg(long, value_enum, default_value = "md")]
     format: Form,
     /// Write it to this file
@@ -261,6 +276,7 @@ struct BundleArgs {
 
 #[derive(Args)]
 struct RecheckArgs {
+    /// The folder of the bundle
     bundle: PathBuf,
     /// The hash of the task that you have read or approved
     #[arg(long, value_name = "HASH")]
@@ -268,10 +284,13 @@ struct RecheckArgs {
     /// Your own copy of the specification, to be compared with the one in the bundle
     #[arg(long, value_name = "DIR")]
     spec: Option<PathBuf>,
+    /// For one question to a solver, or one run of a checker
     #[arg(long, value_parser = parse_duration, default_value = "10m")]
     time: std::time::Duration,
+    /// For one checker
     #[arg(long, default_value_t = 4096)]
     memory_mb: u64,
+    /// Print it as JSON
     #[arg(long)]
     json: bool,
 }
@@ -280,41 +299,53 @@ struct RecheckArgs {
 enum LemmaCommand {
     /// Find lemmas by name, statement or words of a goal
     Search {
+        /// Words, or the goal that is open
         query: Vec<String>,
+        /// Only of this backend
         #[arg(long)]
         backend: Option<String>,
+        /// At most so many
         #[arg(long, default_value_t = 10)]
         limit: usize,
+        /// Print it as JSON
         #[arg(long)]
         json: bool,
     },
     /// List all
     List {
+        /// Only of this backend
         #[arg(long)]
         backend: Option<String>,
     },
     /// Print one with its text
     Show {
+        /// The number that `search` and `list` print
         id: i64,
     },
     /// Keep an idiom of your own; `mantis prove` keeps proven lemmas by itself
     Add {
+        /// The backend it is for
         #[arg(long)]
         backend: String,
+        /// Its name
         #[arg(long)]
         name: String,
         /// What it is good for
         #[arg(long)]
         about: String,
+        /// The file with its text
         file: PathBuf,
     },
+    /// Forget one
     Remove {
+        /// The number that `search` and `list` print
         id: i64,
     },
     /// Print all as JSON, one on each line
     Export,
     /// Add what `export` has printed; nothing in it counts as proven here
     Import {
+        /// The file that `export` has written
         file: PathBuf,
     },
 }
@@ -1261,4 +1292,23 @@ fn lemmas(here: &Path, c: LemmaCommand) -> Result<u8, String> {
         }
     }
     Ok(YES)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everything_has_a_help_text() {
+        fn look(c: &clap::Command, path: &str) {
+            let path = format!("{path} {}", c.get_name());
+            assert!(c.get_about().is_some(), "{path}");
+            for a in c.get_arguments() {
+                assert!(a.get_help().is_some(), "{path}: {}", a.get_id());
+            }
+            c.get_subcommands().for_each(|c| look(c, &path));
+        }
+        Cli::command().debug_assert();
+        look(&Cli::command(), "");
+    }
 }

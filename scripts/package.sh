@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Makes the archive of a release for this system, and tries it in a throwaway home.
+#
+#   scripts/package.sh [--out DIR] [--target TRIPLE]
+#
+# On Linux the program is linked with musl and runs on any distribution (needs the target
+# <arch>-unknown-linux-musl of rustup, and musl-gcc). Prints the path of the archive last.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+cd "$ROOT"
+out="$ROOT/dist" target=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --out) out=${2:?--out needs a folder}; shift 2 ;;
+        --target) target=${2:?--target needs a triple}; shift 2 ;;
+        -h | --help) awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
+        *) echo "package: unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+arch=$(uname -m)
+case "$(uname -s)" in
+    Darwin) system=macos; [ -n "$target" ] || target="${arch/arm64/aarch64}-apple-darwin" ;;
+    Linux) system=linux; [ -n "$target" ] || target="${arch/arm64/aarch64}-unknown-linux-musl" ;;
+    *) echo "package: only macOS and Linux" >&2; exit 2 ;;
+esac
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+name="mantis-$version-$system-${target%%-*}"
+TARGET=${CARGO_TARGET_DIR:-$ROOT/target}/ship
+
+export MACOSX_DEPLOYMENT_TARGET=13.0
+RUSTFLAGS="--remap-path-prefix=$ROOT=. --remap-path-prefix=$HOME=~" \
+    cargo build --locked --release -p mantis --target "$target" --target-dir "$TARGET"
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/mantis-package.XXXXXX")
+trap 'rm -rf -- "${work:?}"' EXIT
+folder="$work/$name"
+mkdir -p "$folder/docs"
+cp "$TARGET/$target/release/mantis" "$folder/"
+cp README.md CHANGELOG.md LICENSE THIRD-PARTY-NOTICES.txt "$folder/"
+cp docs/*.md "$folder/docs/"
+cp scripts/install.sh "$folder/"
+mkdir -p "$out"
+# Without the name of whoever packs it.
+if tar --version 2>/dev/null | grep -q GNU; then owner=(--owner=0 --group=0 --numeric-owner); else owner=(--uid 0 --gid 0 --uname '' --gname ''); fi
+COPYFILE_DISABLE=1 tar -C "$work" "${owner[@]}" -czf "$out/$name.tar.gz" "$name"
+python3 -I scripts/gate-scan.py names "$out/$name.tar.gz"
+(cd "$out" && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi >"$name.tar.gz.sha256")
+
+# As somebody would who has just downloaded it.
+mkdir "$work/new" "$work/home"
+tar -C "$work/new" -xzf "$out/$name.tar.gz"
+env -i HOME="$work/home" PATH="/usr/bin:/bin:/usr/sbin:/sbin" TMPDIR="$work" "$work/new/$name/install.sh"
+env -i HOME="$work/home" PATH="$work/home/.local/bin:$PATH" TMPDIR="$work" ELAN_HOME="${ELAN_HOME:-$HOME/.elan}" \
+    scripts/smoke.sh "$version"
+env -i HOME="$work/home" PATH="/usr/bin:/bin:/usr/sbin:/sbin" TMPDIR="$work" "$work/new/$name/install.sh" --uninstall
+[ ! -e "$work/home/.local/bin/mantis" ]
+echo "$out/$name.tar.gz"
