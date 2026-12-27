@@ -1587,6 +1587,7 @@ version = "0.1.0"
 dependencies = [
  "mantis",
  "mantis-core",
+ "rustix",
  "serde_json",
  "tempfile",
 ]

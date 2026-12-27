@@ -41,7 +41,8 @@ STUBS = [
 REPLACE = re.compile(r"\bREPLACE_[A-Z][A-Z0-9_]*\b")
 # A line of its own.
 PYTHON_STUBS = re.compile(r"^\s*(pass|\.\.\.|raise NotImplementedError.*)\s*(#.*)?$")
-IGNORE = re.compile(r"\s*#\[ignore\b")
+# With a reason it is one that somebody starts by hand, and the summary counts it.
+IGNORE = re.compile(r"\s*#\[ignore\]")
 # These quote the rules, or are other people's texts.
 NOT_OURS = re.compile(rf"^({re.escape(SELF)}$|LICENSE$|THIRD-PARTY-NOTICES\.txt$|Cargo\.lock$)")
 
@@ -87,14 +88,14 @@ def stubs():
             if why is None and name.endswith(".py") and PYTHON_STUBS.match(l):
                 why = "an empty body"
             if why is None and name.endswith(".rs") and IGNORE.match(l):
-                why = "a test that does not run"
+                why = "a test that does not run, without a reason"
             if why is None and any(p not in ALLOWED for p in REPLACE.findall(l)):
                 why = "a placeholder that is not one of the four"
             if why:
                 found += 1
                 print(f"{name}:{at}: {why}: {l.strip()[:160]}")
     if not found:
-        print(f"{lines} lines in {files} files, no stubs, no forbidden placeholders, no test switched off")
+        print(f"{lines} lines in {files} files, no stubs, no forbidden placeholders, no test switched off without a reason")
     return 1 if found else 0
 
 

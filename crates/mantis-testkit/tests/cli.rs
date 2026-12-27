@@ -43,6 +43,30 @@ fn approving() {
     p.run(&["spec", "approve", "--hash", &p.hash()]).is(0).says("anything can be proved");
 }
 
+/// At a terminal the person reads the specification and types a part of its hash.
+#[test]
+fn approving_at_a_terminal() {
+    use rustix::fs::{Mode, OFlags, open};
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+    use std::io::Write;
+    let p = Project::new("");
+    let approval = p.path("p/mantis.approval.json");
+    let hash = p.hash();
+    for (typed, code) in [("yes", 3), ("", 3), (&hash[..5], 3), (&hash[..6], 0)] {
+        let _ = std::fs::remove_file(&approval);
+        let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        grantpt(&ours).unwrap();
+        unlockpt(&ours).unwrap();
+        let name = ptsname(&ours, Vec::new()).unwrap();
+        let theirs = open(name.as_c_str(), OFlags::RDWR | OFlags::NOCTTY, Mode::empty()).unwrap();
+        let mut ours = std::fs::File::from(ours);
+        writeln!(ours, "{typed}").unwrap();
+        let o = output(p.command(&["spec", "approve"]).stdin(theirs)).is(code).says("ensures result").says(&hash);
+        assert_eq!(approval.exists(), code == 0, "{typed:?}: {}", o.out);
+    }
+    p.run(&["check"]).is(2).says("no folder");
+}
+
 #[test]
 fn hostile_text_in_a_specification_does_not_reach_the_terminal() {
     let p = Project::new("");
