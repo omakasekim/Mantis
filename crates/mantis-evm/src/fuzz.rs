@@ -11,7 +11,7 @@ use crate::eval::Eval;
 use crate::lang::{Call, R, Ty};
 use crate::op;
 use crate::rng::Rng;
-use crate::run::Input;
+use crate::run::{Ending, Input};
 use crate::spec::{selector, signature};
 use crate::term::{Node, T, mask, pow2, to_bytes};
 
@@ -334,14 +334,20 @@ pub fn fuzz_part(part: &Part, code: &[u8], runs: u64, seed: u64) -> R<Tried> {
         })
         .collect();
     let mut counted = 0;
+    // Code that runs in circles would take all of the time and show nothing.
+    let mut wasted = 0;
     for _ in 0..runs {
-        if a.exhausted() {
+        if a.exhausted() || wasted > 300 {
             break;
         }
         let mut input = maker.input(&reads);
+        if wasted > 20 {
+            input.gas = GAS / 30;
+        }
         let mut m = part.model(&input);
         part.note_hashes(&mut m, &roots);
         let (mut judged, mut out) = part.judge(code, &input, &m.preimages)?;
+        wasted += u32::from(out.ending == Ending::OutOfGas);
         // Slots only the code looks at get values too, one after the other as it finds them.
         for _ in 0..2 {
             let new: Vec<BigUint> =
@@ -367,6 +373,7 @@ pub fn fuzz_part(part: &Part, code: &[u8], runs: u64, seed: u64) -> R<Tried> {
             Judgement::Aside => {}
             Judgement::Holds => counted += 1,
             Judgement::Broken(what, how) => {
+                let what = what.into_iter().next().unwrap_or_default();
                 let mut m = part.model(&input);
                 part.note_hashes(&mut m, &roots);
                 return Ok(Tried {

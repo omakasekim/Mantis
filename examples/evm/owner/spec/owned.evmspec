@@ -1,0 +1,22 @@
+contract Owned
+
+storage address owner at 0
+storage bool paused at 0 offset 20
+
+event OwnershipTransferred(address indexed from, address indexed to)
+
+invariant owner != 0
+
+function transferOwnership(address to)
+  reverts when callvalue != 0
+  reverts when caller != owner || to == 0
+  modifies owner
+  ensures owner == to
+  emits OwnershipTransferred(old(owner), to)
+
+function setPaused(bool stop)
+  reverts when callvalue != 0 || caller != owner
+  modifies paused
+  ensures paused == stop
+
+otherwise reverts

@@ -1,0 +1,1 @@
+Bytecode that is already there and stays as it is; only the invariants of its loop are proved with it.

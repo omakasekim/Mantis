@@ -68,3 +68,23 @@ fn example(name: &str) {
 fn transfer() {
     example("transfer");
 }
+
+#[test]
+fn sum() {
+    example("sum");
+}
+
+#[test]
+fn math() {
+    example("math");
+}
+
+#[test]
+fn owner() {
+    example("owner");
+}
+
+#[test]
+fn deployed() {
+    example("deployed");
+}

@@ -1,0 +1,23 @@
+contract Math
+
+function add(uint256 a, uint256 b) returns (uint256 c)
+  reverts when callvalue != 0 || a + b >= 2**256
+  ensures c == a + b
+
+function sub(uint256 a, uint256 b) returns (uint256 c)
+  reverts when callvalue != 0 || b > a
+  ensures c == a - b
+
+function mul(uint256 a, uint256 b) returns (uint256 c)
+  reverts when callvalue != 0 || a * b >= 2**256
+  ensures c == a * b
+
+function div(uint256 a, uint256 b) returns (uint256 c)
+  reverts when callvalue != 0 || b == 0
+  ensures c * b <= a && a < (c + 1) * b
+
+function average(uint256 a, uint256 b) returns (uint256 c)
+  reverts when callvalue != 0
+  ensures c == (a + b) / 2
+
+otherwise reverts

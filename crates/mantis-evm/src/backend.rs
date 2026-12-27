@@ -352,6 +352,15 @@ fn evidence(all: &[(&Block, Report)], program: &Program, read: &Read) -> BTreeMa
     let mut files = BTreeMap::new();
     let mut names = vec![];
     for (block, r) in all {
+        for (i, (pc, script)) in r.branches.iter().enumerate() {
+            let path = format!("smt/{}-way-{:03}.smt2", block.name, i + 1);
+            let place = program.place(*pc);
+            files.insert(
+                path.clone(),
+                format!("; one way on from {place} was left out as impossible; right if the answer is unsat\n{script}"),
+            );
+            names.push(path);
+        }
         for (i, item) in r.items.iter().enumerate() {
             let about: String = item.obligation.name.chars().filter(|c| !c.is_control()).collect();
             for (k, script) in item.scripts.iter().enumerate() {

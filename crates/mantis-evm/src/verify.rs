@@ -30,6 +30,8 @@ pub struct Item {
 
 #[derive(Default)]
 pub struct Report {
+    /// Ways that were left out as impossible: where, and what the solver was asked.
+    pub branches: Vec<(usize, String)>,
     pub items: Vec<Item>,
     /// Places the analysis cannot get past; then nothing is proved.
     pub refused: Vec<String>,
@@ -152,7 +154,9 @@ fn check_part(part: &Part, program: &Program, solver: &Solver) -> Result<Report,
     if a.exhausted() {
         report.refused.push(format!("{}: the values become too large to be followed", block.name));
     }
-    let answers = decide(part, &exec, &goals, program, solver)?;
+    let mut found = None;
+    let answers = decide(part, &exec, &goals, program, solver, &mut found)?;
+    report.branches = std::mem::take(&mut exec.pruned);
     for (g, r) in goals.iter().zip(answers) {
         report.uses_hashes |= r.scripts.iter().any(|s| s.contains("keccak_"));
         report.items.push(Item {
@@ -170,7 +174,8 @@ fn check_part(part: &Part, program: &Program, solver: &Solver) -> Result<Report,
     let shown = |i: &Item| matches!(&i.obligation.outcome, Outcome::Refuted(c) if c.confirmed);
     if report.items.iter().any(|i| i.obligation.outcome != Outcome::Proved)
         && !report.items.iter().any(shown)
-        && let Some((c, what)) = fuzz_part(part, &program.code, SEARCH, 1).map_err(Trouble::Spec)?.found
+        && search(part, program, &mut found)?
+        && let Some(Some((c, what))) = found
     {
         let of = |i: &&mut Item| i.obligation.outcome != Outcome::Proved && i.obligation.name.contains(&what);
         match report.items.iter_mut().find(of) {
@@ -248,8 +253,26 @@ fn at_end(part: &Part, program: &Program, end: &End, report: &mut Report) -> Par
         .collect())
 }
 
+/// What a search with random calls has found, once there was one.
+type Found = Option<Option<(Counterexample, String)>>;
+
+/// Whether random calls show a failure.
+fn search(part: &Part, program: &Program, found: &mut Found) -> Result<bool, Trouble> {
+    if found.is_none() {
+        *found = Some(fuzz_part(part, &program.code, SEARCH, 1).map_err(Trouble::Spec)?.found);
+    }
+    Ok(matches!(found, Some(Some(_))))
+}
+
 /// Puts every goal to the solver: first with products left open, then exactly where that did not do.
-fn decide(part: &Part, exec: &Exec, goals: &[Goal], program: &Program, solver: &Solver) -> Result<Vec<Asked>, Trouble> {
+fn decide(
+    part: &Part,
+    exec: &Exec,
+    goals: &[Goal],
+    program: &Program,
+    solver: &Solver,
+    found: &mut Found,
+) -> Result<Vec<Asked>, Trouble> {
     let a = part.a;
     let mut out: Vec<Option<Asked>> = goals.iter().map(|_| None).collect();
     // What the solver found, and whether the question said everything.
@@ -271,7 +294,27 @@ fn decide(part: &Part, exec: &Exec, goals: &[Goal], program: &Program, solver: &
         passes.push((Mode::Open, solver.time));
     }
     passes.push((Mode::Exact, solver.time));
-    for (n, (mode, time)) in passes.into_iter().enumerate() {
+    for (n, (mode, mut time)) in passes.into_iter().enumerate() {
+        if mode == Mode::Exact && !todo.is_empty() {
+            // Multiplying bit by bit is slow. Values that fail in a real run settle a question at once.
+            let mut left = vec![];
+            for i in todo {
+                if let Some((m, whole)) = models.get(&i) {
+                    let outcome = explain(part, exec, &goals[i], m.clone(), *whole, program, solver)?;
+                    if matches!(&outcome, Outcome::Refuted(c) if c.confirmed) {
+                        out[i] = Some(Asked { outcome, millis: spent[&i], scripts: vec![] });
+                        continue;
+                    }
+                }
+                left.push(i);
+            }
+            todo = left;
+            let failed = out.iter().flatten().any(|o| o.outcome != Outcome::Proved);
+            if failed || (!todo.is_empty() && search(part, program, found)?) {
+                // It will be refused in any case; what is left to find out is only how much of it is right.
+                time = time.min(Duration::from_secs(5));
+            }
+        }
         if n == 1 {
             let mut left = vec![];
             for i in todo {
@@ -576,7 +619,10 @@ fn explain(
         let input = input_of(part, &m);
         let (judged, _) = part.judge(&program.code, &input, &m.preimages).map_err(Trouble::Spec)?;
         let mut values = part.describe(&input, &m);
-        if let Judgement::Broken(what, how) = judged {
+        if let Judgement::Broken(all, how) = judged {
+            // A run can break several statements: this one's own, if it is among them.
+            let own = all.iter().find(|w| g.name.starts_with(&format!("{w}, ")));
+            let what = own.or(all.first()).cloned().unwrap_or_default();
             return Ok(Outcome::Refuted(Counterexample {
                 values,
                 confirmed: true,

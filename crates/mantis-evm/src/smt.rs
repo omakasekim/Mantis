@@ -542,6 +542,19 @@ mod tests {
         assert!(!proves(&a, &[], fits, Mode::Open));
     }
 
+    #[test]
+    fn a_quotient_lies_between_two_products() {
+        let a = Arena::new();
+        let (x, y) = (a.var("x", Sort::Bv(256)), a.var("y", Sort::Bv(256)));
+        let q = a.bin(Bin::UDiv, x, y);
+        let next = a.add_n(a.zext(q, 257), 1);
+        let (low, high) = (a.prod(q, y), a.prod(next, y));
+        let some = a.ne(y, a.word(0));
+        assert!(proves(&a, &[some], a.ule(low, a.zext(x, 512)), Mode::Open));
+        assert!(proves(&a, &[some], a.ult(a.zext(x, 513), high), Mode::Open));
+        assert!(!proves(&a, &[], a.ult(a.zext(x, 513), high), Mode::Open));
+    }
+
     /// Hypotheses about hashes, sums and all values are never so strong that they contradict each other.
     #[test]
     fn the_facts_do_not_contradict_each_other() {

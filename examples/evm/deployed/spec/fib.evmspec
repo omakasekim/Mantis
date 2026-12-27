@@ -1,0 +1,12 @@
+// The bytecode is given, in code.hex, and cannot be changed. Only the invariants of its loop are written anew.
+contract Fibonacci
+
+define fib(uint256 n) returns uint256 decreases n =
+  if n < 2 then n else wrap(fib(wrap(n - 1)) + fib(wrap(n - 2)))
+
+function fib(uint256 n) returns (uint256)
+  reverts when callvalue != 0
+  // The code adds words, so this is the number modulo 2**256.
+  ensures result == fib(n)
+
+otherwise reverts

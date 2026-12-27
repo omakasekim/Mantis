@@ -1,0 +1,40 @@
+  CALLVALUE PUSH fail JUMPI
+  PUSH 0x44 CALLDATASIZE LT PUSH fail JUMPI     // every function has two arguments
+  PUSH 0x24 CALLDATALOAD PUSH 4 CALLDATALOAD    // a b
+  PUSH0 CALLDATALOAD PUSH 0xe0 SHR              // selector a b
+  DUP1 PUSH selector("add(uint256,uint256)") EQ PUSH f_add JUMPI
+  DUP1 PUSH selector("sub(uint256,uint256)") EQ PUSH f_sub JUMPI
+  DUP1 PUSH selector("mul(uint256,uint256)") EQ PUSH f_mul JUMPI
+  DUP1 PUSH selector("div(uint256,uint256)") EQ PUSH f_div JUMPI
+  DUP1 PUSH selector("average(uint256,uint256)") EQ PUSH f_average JUMPI
+fail:
+  PUSH0 PUSH0 REVERT
+answer:
+  PUSH0 MSTORE PUSH 0x20 PUSH0 RETURN
+
+f_add:
+  POP DUP1 SWAP2 ADD                            // sum a
+  DUP2 DUP2 LT PUSH fail JUMPI
+  PUSH answer JUMP
+
+f_sub:
+  POP DUP2 DUP2 LT PUSH fail JUMPI
+  SUB PUSH answer JUMP
+
+f_mul:
+  POP DUP1 ISZERO PUSH zero JUMPI
+  DUP2 DUP2 MUL                                 // product a b
+  SWAP2 SWAP1 DUP3 DIV                          // quotient b product
+  EQ ISZERO PUSH fail JUMPI
+  PUSH answer JUMP
+zero:
+  PUSH0 PUSH answer JUMP
+
+f_div:
+  POP                                           // DIV by zero is zero, not an error
+  DIV PUSH answer JUMP
+
+f_average:
+  POP DUP2 DUP2 AND                             // common a b
+  SWAP2 XOR PUSH 1 SHR ADD                      // the common bits, and half of the others
+  PUSH answer JUMP

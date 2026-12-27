@@ -1,0 +1,28 @@
+  CALLVALUE PUSH fail JUMPI
+  PUSH 0x24 CALLDATASIZE LT PUSH fail JUMPI
+  // Both functions are for the owner alone.
+  PUSH0 SLOAD                                   // slot
+  DUP1 PUSH 96 SHL PUSH 96 SHR CALLER EQ ISZERO PUSH fail JUMPI
+  PUSH 4 CALLDATALOAD                           // argument slot
+  PUSH0 CALLDATALOAD PUSH 0xe0 SHR              // selector argument slot
+  DUP1 PUSH selector("transferOwnership(address)") EQ PUSH hand_over JUMPI
+  DUP1 PUSH selector("setPaused(bool)") EQ PUSH pause JUMPI
+fail:
+  PUSH0 PUSH0 REVERT
+
+hand_over:
+  POP                                           // to slot
+  DUP1 ISZERO PUSH fail JUMPI
+  DUP1 PUSH 160 SHR PUSH fail JUMPI
+  SWAP1 PUSH 160 SHR PUSH 160 SHL               // what is above the owner, to
+  DUP2 OR PUSH0 SSTORE                          // to
+  CALLER PUSH topic("OwnershipTransferred(address,address)")
+  PUSH0 PUSH0 LOG3
+  STOP
+
+pause:
+  POP                                           // on slot
+  DUP1 PUSH 1 LT PUSH fail JUMPI
+  PUSH 160 SHL SWAP1                            // slot flag
+  PUSH 0xff PUSH 160 SHL NOT AND OR PUSH0 SSTORE
+  STOP

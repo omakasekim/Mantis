@@ -1,0 +1,1 @@
+Adds up a list from calldata in a loop, with an invariant that says how far it is.

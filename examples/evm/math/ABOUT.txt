@@ -1,0 +1,1 @@
+Arithmetic that fails instead of wrapping around, and an average that never overflows.

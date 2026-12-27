@@ -153,6 +153,8 @@ pub struct Exec<'s, 'a> {
     pub fork: Fork,
     /// Decides in place of the solver which way a run goes. For tests, which follow one real run.
     pub oracle: Option<&'s dyn Fn(T) -> bool>,
+    /// Where a way was left out because the solver says it is impossible, and what it was asked.
+    pub pruned: Vec<(usize, String)>,
     targets: Vec<bool>,
     code: T,
     loops: Vec<Loop>,
@@ -188,6 +190,7 @@ impl<'s, 'a> Exec<'s, 'a> {
             refused: vec![],
             fork,
             oracle: None,
+            pruned: vec![],
             targets: op::jump_targets(&program.code),
             code: a.data(program.code.clone()),
             loops: vec![],
@@ -321,7 +324,7 @@ impl<'s, 'a> Exec<'s, 'a> {
             logs: false,
             grown: false,
         });
-        let marks = (self.ends.len(), self.goals.len(), self.refused.len());
+        let marks = (self.ends.len(), self.goals.len(), self.refused.len(), self.pruned.len());
         let paths = self.paths;
         for round in 0.. {
             if round == MAX_ROUNDS {
@@ -355,6 +358,7 @@ impl<'s, 'a> Exec<'s, 'a> {
             self.ends.truncate(marks.0);
             self.goals.truncate(marks.1);
             self.refused.truncate(marks.2);
+            self.pruned.truncate(marks.3);
             self.paths = paths;
         }
         self.loops.truncate(id);
@@ -525,13 +529,17 @@ impl<'s, 'a> Exec<'s, 'a> {
             [&yes, &no].iter().map(|q| self.question(&q.conds, a.bool(false), Mode::Open, false).0).collect();
         let time = self.solver.time.min(Duration::from_secs(3));
         let mut out = self.solver.ask_all(&scripts, time).into_iter();
-        let mut possible = || -> R<bool> {
-            match out.next() {
-                Some((r, _)) => Ok(r? != Answer::Unsat),
-                None => Ok(true),
+        let mut possible = [true, true];
+        for (k, s) in scripts.iter().enumerate() {
+            if let Some((r, _)) = out.next()
+                && r? == Answer::Unsat
+            {
+                possible[k] = false;
+                // The proof rests on this answer as well.
+                self.pruned.push((p.pc, s.text.clone()));
             }
-        };
-        let (y, n) = (possible()?, possible()?);
+        }
+        let (y, n) = (possible[0], possible[1]);
         Ok((y.then_some(yes), n.then_some(no)))
     }
 

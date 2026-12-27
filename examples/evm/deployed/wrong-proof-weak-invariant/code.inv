@@ -1,0 +1,6 @@
+// The stack is left, x, y: x is the number for n - left, and y the one after it.
+at loop = 0x24
+  @let left = stack[0]
+  @invariant left <= n
+  @invariant stack[1] == fib(wrap(n - left))
+  @decreases left

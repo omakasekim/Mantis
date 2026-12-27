@@ -1,0 +1,9 @@
+contract Sum
+
+function total(uint256[] xs) returns (uint256)
+  reverts when callvalue != 0
+  // The sum is one of whole numbers: it does not wrap around.
+  reverts when sum(xs) >= 2**256
+  ensures result == sum(xs)
+
+otherwise reverts

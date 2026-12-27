@@ -48,8 +48,8 @@ pub struct Part<'s, 'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Judgement {
     Holds,
-    /// The statement that is false, and how the run ended.
-    Broken(String, String),
+    /// The statements that are false, and how the run ended.
+    Broken(Vec<String>, String),
     /// Not a run the specification speaks of, or not known to be one.
     Aside,
 }
@@ -357,18 +357,18 @@ impl<'s, 'a> Part<'s, 'a> {
         let terms: Vec<T> = all.iter().map(|x| x.1).collect();
         self.note_hashes(&mut m, &terms);
         let mut e = Eval::new(a, &self.spec.defs, &m);
-        for (name, t) in &all {
-            if e.truth(*t) == Ok(false) {
-                let how = match &out.ending {
-                    Ending::Success if out.output.is_empty() => "it succeeded and returned nothing".to_string(),
-                    Ending::Success => format!("it succeeded and returned {}", show_bytes(&out.output)),
-                    Ending::Revert if out.output.is_empty() => "it reverted".to_string(),
-                    Ending::Revert => format!("it reverted with {}", show_bytes(&out.output)),
-                    Ending::Halt(h) => format!("it was stopped by the machine ({h})"),
-                    _ => String::new(),
-                };
-                return Ok((Judgement::Broken(name.clone(), how), out));
-            }
+        let broken: Vec<String> =
+            all.iter().filter(|(_, t)| e.truth(*t) == Ok(false)).map(|(name, _)| name.clone()).collect();
+        if !broken.is_empty() {
+            let how = match &out.ending {
+                Ending::Success if out.output.is_empty() => "it succeeded and returned nothing".to_string(),
+                Ending::Success => format!("it succeeded and returned {}", show_bytes(&out.output)),
+                Ending::Revert if out.output.is_empty() => "it reverted".to_string(),
+                Ending::Revert => format!("it reverted with {}", show_bytes(&out.output)),
+                Ending::Halt(h) => format!("it was stopped by the machine ({h})"),
+                _ => String::new(),
+            };
+            return Ok((Judgement::Broken(broken, how), out));
         }
         Ok((Judgement::Holds, out))
     }

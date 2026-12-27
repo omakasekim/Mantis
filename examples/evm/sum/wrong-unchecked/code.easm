@@ -1,0 +1,31 @@
+  CALLVALUE PUSH fail JUMPI
+  PUSH 0x24 CALLDATASIZE LT PUSH fail JUMPI
+  PUSH0 CALLDATALOAD PUSH 0xe0 SHR
+  PUSH selector("total(uint256[])") EQ PUSH total JUMPI
+fail:
+  PUSH0 PUSH0 REVERT
+
+total:
+  // Where the list is, and whether all of it is there.
+  PUSH 4 CALLDATALOAD                           // offset
+  DUP1 PUSH 32 SHR PUSH fail JUMPI
+  PUSH 0x24 ADD                                 // first
+  DUP1 CALLDATASIZE LT PUSH fail JUMPI
+  PUSH 0x20 DUP2 SUB CALLDATALOAD               // length first
+  DUP1 PUSH 32 SHR PUSH fail JUMPI
+  DUP1 PUSH 5 SHL DUP3 ADD                      // end length first
+  CALLDATASIZE LT PUSH fail JUMPI               // length first
+  PUSH0 PUSH0                                   // i total length first
+loop:
+  @let i = stack[0]
+  @let done = stack[1]
+  @invariant i <= xs.length
+  @invariant done == sum(k in 0..i: xs[k])
+  @decreases xs.length - i
+  DUP3 DUP2 LT ISZERO PUSH end JUMPI
+  DUP4 DUP2 PUSH 5 SHL ADD CALLDATALOAD         // x i total length first
+  DUP3 ADD                                      // new i total length first
+  SWAP2 POP                                     // i new length first
+  PUSH 1 ADD PUSH loop JUMP
+end:
+  POP PUSH0 MSTORE PUSH 0x20 PUSH0 RETURN

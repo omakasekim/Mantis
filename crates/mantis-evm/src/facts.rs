@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use num_bigint::BigUint;
 
-use crate::eval::Def;
+use crate::eval::{Def, Eval, Model};
 use crate::term::{Arena, Bin, Fun, Node, Sort, T, children, pow2};
 
 /// An array of which everything from `size` on is zero.
@@ -274,6 +274,13 @@ impl Facts<'_> {
                     Node::App(Fun::Def(i), args, w) => {
                         *approximate = true;
                         done.insert(t);
+                        // Of numbers that are known it can simply be computed.
+                        if args.iter().all(|x| a.as_const(*x).is_some())
+                            && let Ok(v) = Eval::new(a, self.defs, &Model::default()).bv(t)
+                        {
+                            new.push(a.eq(t, a.big(v, *w)));
+                            continue;
+                        }
                         let left = fuel.get(&t).copied().unwrap_or(2);
                         if left > 0 {
                             let def = &self.defs[*i as usize];
@@ -559,9 +566,11 @@ impl Facts<'_> {
                                 }
                             }
                         }
+                        let (whole, back) = (a.zext(*x, 2 * w), a.prod(q, *y));
+                        // The second says that the sum in the third does not wrap around.
                         facts.push(a.implies(
                             some,
-                            a.and(&[a.ult(r, *y), a.eq(a.zext(*x, 2 * w), a.add(a.prod(q, *y), a.zext(r, 2 * w)))]),
+                            a.and(&[a.ult(r, *y), a.ule(back, whole), a.eq(whole, a.add(back, a.zext(r, 2 * w)))]),
                         ));
                     }
                     _ => {}

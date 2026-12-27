@@ -1,0 +1,1 @@
+Only the owner may hand over a contract, whose address shares its slot with a flag.
