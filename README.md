@@ -1,22 +1,37 @@
 # Mantis
 
-Agents write code quickly, and nobody can read all of it. Mantis has them write a proof with the code, and lets a proof kernel
-or a solver decide. You read and approve the specification, a page or less. What is proved against it, by whichever agent,
-you do not have to read.
+Agents write code quickly, and nobody can read all of it. Mantis has them write a proof with the code, and lets a proof
+kernel or a solver decide. You read and approve the specification, a page or less. What is proved against it, by whichever
+agent, you do not have to read.
 
 - **The specification is fixed.** You approve it once, and its hash is part of every result. An agent that sends another one,
   brings in an axiom or looks for a way around the checker does not get a green light. The run stops and calls you.
-- **The checker decides, not a model.** "Proved" means that Lean's kernel, Verus or z3 has said so. A timeout or a crash is never a yes. A
-  wrong attempt goes back to the agent with the open goal, or with an input on which its code fails.
+- **The checker decides, not a model.** "Proved" means that Lean's kernel, Verus or z3 has said so. A timeout or a crash is
+  never a yes. A wrong attempt goes back to the agent with the open goal, or with an input on which its code fails.
 - **Nobody has to believe you.** A proof is packed with everything that is needed to check it again. Each result names its
   axioms, what it trusts with version and hash, and what the claim leaves out.
 
 It works with every agent that takes a prompt and prints an answer, and as an MCP server with the agent you already use. For
 macOS and Linux. No account, no telemetry; nothing goes over the network but what your own agent sends.
 
-[What it can check](#what-it-can-check) · [Install](#install) · [The first proof](#the-first-proof) ·
-[Let agents do it](#let-agents-do-it) · [Give it to somebody else](#give-it-to-somebody-else) · [Documents](#documents) ·
-[License](#license)
+[How it works](#how-it-works) · [What it can check](#what-it-can-check) · [Install](#install) ·
+[The first proof](#the-first-proof) · [Let agents do it](#let-agents-do-it) ·
+[Give it to somebody else](#give-it-to-somebody-else) · [Documents](#documents) · [License](#license)
+
+## How it works
+
+A test tries some inputs, a proof covers all of them. To write one often took an expert weeks, so few programs have one.
+Models can now do much of that work, and what they get wrong does no harm: the checker says no, and they try again.
+
+1. **You say what must hold.** The specification says what the code has to do, not how: "the sender loses `amount`, the
+   receiver gains it, the sum of all balances stays". You write it, or an agent drafts it from your words.
+2. **You approve it.** That fixes its hash. Whatever is changed after that needs your approval again.
+3. **Agents write the code and the proof.** Mantis sends them the specification, the rules of the checker, and lemmas from
+   earlier proofs that fit.
+4. **The checker decides.** If something is missing, the agent hears what: the goal that is still open, or an input on which
+   the code does the wrong thing. Then it goes back to step 3. If it finds that no code can meet the specification, it can say
+   so, and you decide.
+5. **You get the code and a bundle** with which anybody can check the proof again.
 
 ## What it can check
 
@@ -27,8 +42,12 @@ macOS and Linux. No account, no telemetry; nothing goes over the network but wha
 | `aeneas` | Lean theorems about Rust functions | Plain Rust without annotations, translated to Lean, with the proofs beside it | Lean's kernel, and con-ron as a second one |
 | `lean` | Types and theorems in Lean 4 | Lean definitions with their proofs | Lean's kernel in a fresh process, and nanoda as a second one if it is there |
 
-`mantis spec guide evm` (or another backend) explains how a specification is written. More about each: [Lean](docs/lean.md),
-[Verus](docs/verus.md), [Aeneas](docs/aeneas.md).
+`mantis init --list` names the examples that come with it: a token, a vault, the output of the Solidity compiler, binary
+search, numbers in LEB128, Montgomery reduction, a comparison whose steps do not depend on the secrets, a zero-knowledge
+circuit and more. Each has a right candidate and wrong ones, so that you can see what is noticed.
+
+`mantis spec guide evm` (or another backend) explains how a specification is written. More about each: [EVM](docs/evm.md),
+[Verus](docs/verus.md), [Aeneas](docs/aeneas.md), [Lean](docs/lean.md).
 
 ## Install
 
@@ -49,21 +68,28 @@ scripts/install.sh
 
 A checker you need as well: **z3** 4.8 or newer for `evm` (`brew install z3`), a release of
 [**Verus**](https://github.com/verus-lang/verus/releases) for `verus`, or **Lean** 4.33.1 or newer for `lean` (from
-[elan](https://github.com/leanprover/elan)). `aeneas` needs [more](docs/aeneas.md). `mantis doctor` says what is there and how to get the rest:
+[elan](https://github.com/leanprover/elan)). `aeneas` needs [more](docs/aeneas.md). `mantis doctor` says what is there and
+how to get the rest:
 
 ```
 $ mantis doctor
 mantis 0.1.0
 ok        backend evm        z3 [Z3 version 5.5.0 - 64 bit]
                              mantis-evm: its reading of the specification, of EVM bytecode, and what it asks z3 [0.1.0]
-ok        backend lean       Lean, its kernel and elaborator and 5 of its files [Lean (version 4.33.1, arm64-apple-darwin24.6.0…
-                             Mantis, the program Gate.lean that gives the kernel what it checks [0.1.0]
-                             nanoda, a second kernel in Rust, asked beside the first [nanoda_bin 0.4.17]
 ok        backend verus      Verus, which turns Rust with its annotations into questions for a solver and 3 of its files [0.202…
                              the Rust compiler, whose front end Verus uses [1.100.1-aarch64-apple-darwin]
+ok        backend lean       Lean, its kernel and elaborator and 5 of its files [Lean (version 4.33.1, arm64-apple-darwin24.6.0…
+                             Mantis, the programs Shim.lean and Gate.lean that give the kernel what it checks [0.1.0]
+                             nanoda, a second kernel in Rust, asked beside the first [nanoda_bin 0.4.17]
+ok        backend aeneas     Aeneas, which translates the program to Lean [aeneas nightly-2026.12.27-fc4a884]
+                             Charon, which reads Rust for Aeneas and 1 of its files [0.1.343 (bea3fcc27f625ee05ffe2a1acd1d761e8…
+                             the Rust compiler, whose front end Charon uses [nightly-2026-11-25]
+                             Lean, its kernel and elaborator and 6 of its files [Lean (version 4.38.0-rc2, arm64-apple-darwin24…
+                             the compiled library Aeneas, AeneasMeta (816 files, hash of their hashes) and 8 of its files [as f…
+                             Mantis, the programs Shim.lean and Gate.lean that give the kernel what it checks [0.1.0]
+                             con-ron, a second kernel, asked beside the first [as it came with Lean 4.38.0]
 ok        protection         agents cannot write to the project (sandbox-exec)
 ok        specification      approved, 2c965f1b8f6a74c7
-ok        agent script       /bin/sh is there
 ok        lemmas             none yet; the first proof adds its lemmas
 ```
 
@@ -191,14 +217,16 @@ tactics by itself: [docs/AGENTS.md](docs/AGENTS.md).
 ## Give it to somebody else
 
 ```
-$ mantis bundle
-transfer.mantis: 35 files, 25 obligations proved.
+$ mantis bundle --candidate candidate
+transfer.mantis: 31 files, 25 obligations proved.
 Whoever gets it checks it with
   mantis recheck --task-hash 2c965f1b8f6a74c7d61c9f47a2bffd63f2804f70f9a82e59e54a995b65c90ae6 transfer.mantis
 $ mantis recheck --task-hash 2c965f1b8f6a74c7d61c9f47a2bffd63f2804f70f9a82e59e54a995b65c90ae6 transfer.mantis
 …
 Confirmed: the candidate in the bundle meets the specification you expect.
 ```
+
+Without `--candidate` it packs what `mantis prove` found last.
 
 `recheck` believes nothing in the bundle and has the checker decide anew. Without the hash it shows which specification was
 proved and asks for a judgement, because a perfect proof of the wrong claim is the simplest way to cheat. The bundle can also

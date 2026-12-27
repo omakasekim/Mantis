@@ -152,7 +152,22 @@ task, whose hash is in the result.
 
 ## Tried with a real model
 
-@TABLE@
+On 2026-12-27, with the model Gemini Helium (high) through `agy`, one branch, at most five answers for a task, and the
+solutions of the examples taken out of the project. The runs in Lean, Verus and Aeneas shared one store of lemmas, so
+later ones could use lemmas of earlier ones.
+
+| Task | Result | Answers |
+|---|---|---|
+| `evm/transfer`, `evm/vault`, `evm/owner` | proved | 1 each |
+| `evm/math` | proved; a right check against overflow in the first answer was too hard for z3 | 2 |
+| `lean/sum-list`, `lean/select`, `lean/binary-search` | proved | 1 each |
+| `lean/select-leak`, `lean/compare-leak` | proved | 2 each |
+| `verus/mod-add` | proved | 1 |
+| `verus/varint` | proved | 3 |
+| `aeneas/mod-add` | proved | 1 |
+| Two specifications that the model had drafted itself, in Verus and in Lean | proved | 1 and 2 |
+| `evm/transfer` with a postcondition that cannot hold | the model says that the specification is wrong, and why | 1 |
+| A drafted vault with an invariant that cannot hold | the same, after a counterexample | 2 |
 
 These are small tasks, one run each, and one model: enough to see that prompts, answers and feedback work, not enough to say how
 often it succeeds. Before the prompt said that nobody looks at commands, the model tried to run some and gave no answer.
