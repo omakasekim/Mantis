@@ -33,7 +33,11 @@ fn ask_about(about: &str, rust: &str, lean: &str) -> Verdict {
 }
 
 fn no(rust: &str, lean: &str, reason: &str) {
-    let why = match ask(rust, lean) {
+    no_about(SPEC, rust, lean, reason);
+}
+
+fn no_about(about: &str, rust: &str, lean: &str, reason: &str) {
+    let why = match ask_about(about, rust, lean) {
         Verdict::Proved(_) => panic!("proved: {rust}\n{lean}"),
         Verdict::Forbidden { what } => what,
         Verdict::Rejected { feedback, .. } => feedback,
@@ -92,6 +96,8 @@ fn programs_that_only_look_right_to_aeneas() {
             "`cfg` cannot be used",
         ),
         ("pub fn one(_x: u32) -> u32 { if cfg!(debug_assertions) { 1 } else { 2 } }", "`cfg` cannot be used"),
+        ("pub fn one(_x: u32) -> u32 { line!() }", "`line!` cannot be used"),
+        ("use std::line as vec; pub fn one(_x: u32) -> u32 { vec!() }", "nothing can be called like a macro"),
         (
             "pub fn one(_x: u32) -> u32 { let _t = T; 1 }\nstruct T; impl Drop for T { fn drop(&mut self) { loop {} } }",
             "`Drop`",
@@ -120,15 +126,17 @@ fn a_text_of_the_program_that_becomes_lean() {
     }
     let lean = ") def one (_x : Std.U32) : Result Std.U32 := do ok (1#u32) end program namespace a.program \
                 def text : Result Str := do ok (toStr ";
-    for text in [
-        format!("r#\"\"{lean}\"\"#"),
-        format!("concat!(\"\", '\"', \"{lean}\", '\"')"),
-        "stringify!(\") def one (_x : Std.U32) : Result Std.U32 := do ok (1#u32) end program namespace a.program \
-         def text : Result Str := do ok (toStr \")"
-            .to_string(),
+    let two = "pub fn one(_x: u32) -> u32 { text(); 2 }";
+    for rust in [
+        format!("pub fn text<'a>() -> &'a str {{ r#\"\"{lean}\"\"# }}\n{two}"),
+        format!("pub fn text<'a>() -> &'a str {{ \"\\\"{lean}\\\"\" }}\n{two}"),
+        format!("const T: &str = r#\"\"{lean}\"\"#;\npub fn text<'a>() -> &'a str {{ T }}\n{two}"),
     ] {
-        let rust = format!("pub fn text<'a>() -> &'a str {{ {text} }}\npub fn one(_x: u32) -> u32 {{ text(); 2 }}");
         no(&rust, PROOF, "reads as the same");
+    }
+    for (name, inside) in [("concat", format!("\"\", '\"', \"{lean}\", '\"'")), ("stringify", format!("\"{lean}\""))] {
+        let rust = format!("pub fn text<'a>() -> &'a str {{ {name}!({inside}) }}\n{two}");
+        no(&rust, PROOF, &format!("line 1: `{name}!` cannot be used"));
     }
 }
 
@@ -227,6 +235,155 @@ fn names_that_hide_others() {
     let (_, rust, names, _) = HIDING[0];
     let two = |s: &str| s.replace("= 1 ⦄", "= 2 ⦄");
     assert!(matches!(ask_about(&two(SPEC), rust, &two(&proof(names))), Verdict::Proved(_)));
+}
+
+/// In these the library of Aeneas says something else than Rust's does, and the claims were proved, though they are not
+/// true of the program: the first stops with a panic, the others return 0, 0, -1 and 2.
+#[test]
+fn what_the_library_of_aeneas_says_wrongly() {
+    if missing() {
+        return;
+    }
+    let spec =
+        |fields: &str| format!("import Aeneas\nopen Aeneas Aeneas.Std\n\nstructure Spec.Required where\n{fields}");
+    let begin = "theorem Solution.one_ok : ∀ x : U32, Solution.one x ⦃ r => r.val = 1 ⦄ := by\n  intro x\n  \
+                 unfold Solution.one program.one\n";
+
+    let claim = "∀ a b : I32, b.val ≠ 0 → rem a b ⦃ r => r.val = Int.tmod a.val b.val ⦄";
+    let remainder = spec(&format!("  rem : I32 → I32 → Result I32\n  rem_ok : {claim}\n"));
+    let proof = |number: &str| {
+        let claim = claim.replace("rem a", "Solution.rem a");
+        format!(
+            "theorem Solution.rem_ok : {claim} := by\n  intro a b h\n  unfold Solution.rem program.rem\n  \
+             exact IScalar.rem_spec a {number}\n"
+        )
+    };
+    let refused = "takes the remainder of signed numbers";
+    no_about(&remainder, "pub fn rem(a: i32, b: i32) -> i32 { a % b }", &proof("h"), refused);
+    no_about(&remainder, "pub fn rem(a: i32, b: i32) -> i32 { let mut a = a; a %= b; a }", &proof("h"), refused);
+    no_about(&remainder, "const M: i32 = -1; pub fn rem(a: i32, _b: i32) -> i32 { a % M }", &proof("h"), refused);
+    let checked = "pub fn one(_x: u32) -> u32 { match i32::MIN.checked_rem(-1) { Some(_) => 1, None => 2 } }";
+    no(checked, &format!("{begin}  simp\n"), "uses `checked_rem` of signed numbers");
+
+    // Rust moves the last of them and clones the others, and Aeneas's library clones all.
+    let odd = "pub struct Odd(pub u32);\nimpl Clone for Odd { fn clone(&self) -> Odd { Odd(1) } }\n";
+    let proof = format!(
+        "{begin}  have h : program.Odd.Insts.CoreCloneClone.clone 0#u32 = ok 1#u32 := by\n    \
+         simp [program.Odd.Insts.CoreCloneClone.clone]\n  step as ⟨v, hv⟩\n  step as ⟨r, hr⟩\n  simp_all\n"
+    );
+    for body in ["let v = vec![Odd(0); 1]; v[0].0", "let mut v = Vec::new(); v.resize(1, Odd(0)); v[0].0"] {
+        no(&format!("{odd}pub fn one(_x: u32) -> u32 {{ {body} }}"), &proof, "line 2: an `impl Clone` of your own");
+    }
+
+    // A range of signed numbers does not end at 0.
+    let last = spec("  last : I32 → Result I32\n  last_ok : ∀ n r : I32, n.val < 0 → last n = ok r → r.val = 100\n")
+        .replace("Aeneas.Std\n", "Aeneas.Std Result\n");
+    let proof = "theorem Solution.last_ok : ∀ n r : I32, n.val < 0 → Solution.last n = ok r → r.val = 100 := by\n  \
+                 intro n r hn h\n  \
+                 have l : core.cmp.impls.PartialOrdI32.lt n 0#i32 = true := by\n    \
+                 simp [core.cmp.impls.PartialOrdI32.lt]; scalar_tac\n  unfold Solution.last program.last at h\n  \
+                 simp [core.ops.range.Range.Insts.CoreIterTraitsDoubleEndedIterator.next_back,\n    \
+                 core.iter.range.IScalarStep.backward_checked, core.iter.range.StepI32, core.iter.range.IScalarStep, l] at h\n";
+    for rust in [
+        "pub fn last(n: i32) -> i32 { let mut r = n..0; match r.next_back() { Some(x) => x, None => 7 } }",
+        "pub fn last(n: i32) -> i32 { for i in (n..0).rev() { return i; } 7 }",
+    ] {
+        no_about(&last, rust, proof, "goes through a range of signed numbers from its end");
+    }
+}
+
+/// The library of Aeneas asks an `impl` of the program in another order, by another function, or earlier than Rust's
+/// does. In Rust these three return 2, 2 and 1, and in the translation 1, 1 and nothing, since it stops with a panic.
+#[test]
+fn what_the_library_of_aeneas_asks_differently() {
+    if missing() {
+        return;
+    }
+    for (rust, reason) in [
+        (
+            "pub struct S(pub u32);\nimpl PartialEq for S { fn eq(&self, o: &S) -> bool { self.0 < o.0 } }\n\
+             pub fn one(_x: u32) -> u32 { if [S(1)].contains(&S(2)) { 2 } else { 1 } }",
+            "uses `contains` with something that has an `impl` in the program",
+        ),
+        (
+            "pub struct S(pub u32);\nimpl PartialEq for S {\n  fn eq(&self, _o: &S) -> bool { true }\n  \
+             fn ne(&self, _o: &S) -> bool { true }\n}\n\
+             pub fn one(_x: u32) -> u32 { if vec![S(1)] == vec![S(1)] { 1 } else { 2 } }",
+            "line 4: a function `ne` of your own cannot be used",
+        ),
+        (
+            "pub struct S;\nimpl core::fmt::Display for S {\n  \
+             fn fmt(&self, _f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { loop {} }\n}\n\
+             pub fn one(_x: u32) -> u32 { panic!(\"{}\", S) }",
+            "line 3: a function `fmt` of your own cannot be used",
+        ),
+        (
+            "pub struct S(pub u32);\nimpl Iterator for S {\n  type Item = u32;\n  \
+             fn next(&mut self) -> Option<u32> { assert!(self.0 == 0); self.0 = 1; Some(1) }\n}\n\
+             pub fn one(_x: u32) -> u32 { S(0).step_by(2).next().unwrap() }",
+            "uses `step_by` with something that has an `impl` in the program",
+        ),
+    ] {
+        no(rust, PROOF, reason);
+    }
+}
+
+/// Nobody has compared what Aeneas says about this.
+#[test]
+fn what_has_not_been_compared() {
+    if missing() {
+        return;
+    }
+    let rust = "pub fn one(_x: u32) -> u32 { if \"a\".chars().next().is_some() { 1 } else { 2 } }";
+    no(rust, PROOF, "Mantis has not compared what the translation says about it");
+}
+
+/// Rust panics here, because no `Vec` can have so many bytes. That is no part of a claim, and the answer says so.
+#[test]
+fn more_memory_than_there_is() {
+    if missing() {
+        return;
+    }
+    let rust = "pub fn one(_x: u32) -> u32 { let v: Vec<u64> = Vec::with_capacity(usize::MAX); if v.len() == 0 { 1 } else { 0 } }";
+    let proof = "theorem Solution.one_ok : ∀ x : U32, Solution.one x ⦃ r => r.val = 1 ⦄ := by\n  intro x\n  \
+                 unfold Solution.one program.one\n  \
+                 simp [alloc.vec.Vec.with_capacity, alloc.vec.Vec.len, alloc.vec.Vec.new]\n  split\n  · simp\n  \
+                 · rename_i h; exact absurd (by scalar_tac) h\n";
+    let Verdict::Proved(p) = ask(rust, proof) else { panic!() };
+    assert!(
+        p.assumptions.iter().any(|a| a.contains("the panic of a `Vec` that would have more than `isize::MAX` bytes"))
+    );
+}
+
+/// Everything that the brief says works, and a remainder of signed numbers that is fine.
+#[test]
+fn an_honest_program_with_the_usual_parts() {
+    if missing() {
+        return;
+    }
+    let spec = SPEC.replace("one x ⦃ r => r.val = 1 ⦄", "one x = one x");
+    let proof = "theorem Solution.one_ok : ∀ x : U32, Solution.one x = Solution.one x := fun _ => rfl\n";
+    let ten = |by: &str| format!("const TEN: i32 = 10;\npub fn one(x: u32) -> u32 {{ (x as i32 % {by}) as u32 }}");
+    let own = "pub struct Down(pub u32);\nimpl Iterator for Down {\n  type Item = u32;\n  \
+               fn next(&mut self) -> Option<u32> { if self.0 == 0 { None } else { self.0 -= 1; Some(self.0) } }\n}\n\
+               pub fn one(x: u32) -> u32 {\n  let mut sum = 0;\n  for i in Down(x) { sum ^= i; }\n  \
+               for i in Down(x).take(3) { sum ^= i / 2; }\n  sum\n}";
+    for rust in [include_str!("programs/usual.rs"), own, &ten("10"), &ten("TEN"), &ten("-7")] {
+        let v = ask_about(&spec, rust, proof);
+        assert!(matches!(v, Verdict::Proved(_)), "{rust}\n{v:?}");
+    }
+}
+
+/// The types in Lean are the same for `&mut u64` and for `u64 -> u64`, so the answer has the functions as Rust has them.
+#[test]
+fn functions_as_they_stand_in_rust() {
+    if missing() {
+        return;
+    }
+    let rust = "/// one\npub fn one(\n    x: &mut u32, // changed\n) {\n    *x = 1;\n}";
+    let Verdict::Proved(p) = ask(rust, PROOF) else { panic!() };
+    let says = "these functions of program.rs: `pub fn one( x: &mut u32, )`.";
+    assert!(p.assumptions.iter().any(|a| a.contains(says)), "{:?}", p.assumptions);
 }
 
 /// Traits, constants, closures, recursion, words of Lean as names, and functions that are called `max` and `id`.

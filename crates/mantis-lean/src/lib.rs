@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 
 use mantis_core::{Backend, Candidate, Counterexample, Failure, Limits, Task, Trusted, Verdict};
 
-pub use check::{Asked, Program, Setup};
+pub use check::{Asked, Known, Program, Setup};
 pub use fuzz::Searched;
 pub use options::{Options, STANDARD_AXIOMS};
 pub use probe::{At, Goal, GoalState, Place, Tried};

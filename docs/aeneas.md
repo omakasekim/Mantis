@@ -29,7 +29,9 @@ The candidate is `program.rs`, with `pub fn add(a: u64, b: u64, m: u64) -> u64`,
 ## What happens to a candidate
 
 1. **A look at the program.** Refused is what Aeneas passes over or what could make the program one thing for Aeneas and another for
-   the compiler: attributes for Charon and Aeneas, `cfg`, `debug_assert!`, macros of its own, `unsafe`, `static`, `impl Drop`.
+   the compiler: attributes for Charon and Aeneas, `cfg`, `unsafe`, `static`, `impl Drop`, and every macro but `assert!`,
+   `assert_eq!`, `assert_ne!`, `matches!`, `panic!`, `unreachable!` and `vec!`. What `line!` gives, for one, depends on where the
+   function stands.
 2. **Charon and Aeneas** run in a sandbox. Mantis does this for every check; a candidate cannot bring a translation of its own. A
    part of Rust's library that Aeneas does not know becomes an axiom in the translation, and is refused with its name.
 3. **Texts.** Aeneas writes a text of the program into the Lean file as it is, without a `\` before a quote, so what follows a quote
@@ -42,18 +44,29 @@ The candidate is `program.rs`, with `pub fn add(a: u64, b: u64, m: u64) -> u64`,
    written out in full, and Mantis has the program translated a second time, with a mark at each name that the program chose, which
    nothing else can have. The judge then goes through what Lean made of both files. It has to be the same, definition by definition;
    if not, the candidate hears which name was taken for which.
-5. **`Solution.f`** is defined as the translated `program.f`, for each function that is asked for.
-6. **The way of Lean**, with the specification first, then the translation, then the proofs. A candidate that defines `Solution.f`
+5. **Rust's library.** Aeneas does not translate it. It has descriptions of it, written by hand in Lean, and not all of them are
+   right. So the judge goes through everything that the functions which are asked for rest on, and refuses the program if there is
+   something of the library of Aeneas that has not been compared with Rust itself. Where a comparison found a difference, the
+   program is refused with what to write instead: a remainder of signed numbers (unless it is by a literal, as in `x % 10`), a range
+   of signed numbers from its end, an `impl Clone` that is not derived, functions `ne` and `fmt` of the program, and `contains` and
+   `step_by` with something that has an `impl` in the program.
+   [What is compared, and what came out](../crates/mantis-aeneas/compare/README.md)
+6. **`Solution.f`** is defined as the translated `program.f`, for each function that is asked for.
+7. **The way of Lean**, with the specification first, then the translation, then the proofs. A candidate that defines `Solution.f`
    itself meets a kernel that has this name already. The proofs may rest on the three axioms of Lean's own library and on no other.
+
+The result names the functions that the claims are about, as they begin in Rust. Look at them: `fn f(x: &mut u64)` and
+`fn f(x: u64) -> u64` have the same type in Lean.
 
 ## What is trusted, beside what [Lean](lean.md) lists
 
-- **The translation.** Neither Lean nor Mantis checks that the Lean text means the same as the program. This is the largest part, and
-  the reason to keep it in mind: Charon, Aeneas and the front end of the Rust compiler.
-- **The library of Aeneas**, which describes that of Rust. Where it only claims something by an axiom, a proof that uses it is
-  refused. The compiled files of Aeneas and Mathlib are taken as they are by the first kernel; the second one, con-ron, checks what the
-  proof uses.
-- The steps 1, 3 and 4 above, which are there because the translation would not always say so when it means something else than the
+- **The translation by Charon and Aeneas.** Neither Lean nor Mantis checks that the Lean text means the same as the program. This is
+  the largest part, and the reason to keep it in mind: Charon, Aeneas and the front end of the Rust compiler.
+- **The library of Aeneas**, which describes that of Rust. What a program can use of it gave the same as Rust in every call that was
+  compared. That is no proof: a difference in a call that nobody thought of would not be noticed. Where the library only claims
+  something by an axiom, a proof that uses it is refused. The compiled files of Aeneas and Mathlib are taken as they are by the first
+  kernel; the second one, con-ron, checks what the proof uses.
+- The steps 1, 3, 4 and 5 above, which are there because the translation would not always say so when it means something else than the
   program. They are in `text.rs`, `llbc.rs` and `written.rs` of `mantis-aeneas`, and in `Gate.lean` of `mantis-lean`.
 
 `program/Program.lean` and `program/how.txt` in a bundle have the translation and the commands that make it again. `recheck.sh`
@@ -63,15 +76,23 @@ checks the proofs about it, not the translation; `mantis recheck` makes the tran
 
 - `mantis fuzz` does not work here and says so: what Aeneas makes of a program is for proofs and is not run.
 - One file, safe Rust, no crates. Types that the program defines itself cannot be named in a specification.
-- An overflow is a failure in the translation, as in a build with overflow checks. In a build without them the claims hold as well,
-  because they say that there is none.
+- Of Rust's library only a part can be used. `mantis spec guide aeneas` and the text for the agent say what works.
+- Overflow checks are assumed. An overflow is a failure in the translation, as in a build with these checks, and `f x ⦃ r => P r ⦄`
+  says that there is none, so it holds in a build without them too. A claim that begins with "if it returns" says nothing about an
+  overflow, and need not hold there.
+- Nothing is said about running out of memory. That includes the panic of a `Vec` that would have more than `isize::MAX` bytes, which
+  the translation does not have.
+- Some honest programs are refused: those with a quote, a `\` or a line end in a text, and those with a name that Lean takes for one of
+  its own, such as a type that is called `Unit`. The message says what to change.
 - `bv_decide` and `bv_tac` trust compiled code and are refused.
 - A check takes 10 to 20 seconds and up to 4 GB of memory, most of it for loading the library.
+- The CI of this repository does not run this backend, because its tools take 7 GB. Its tests are run by hand, on macOS.
 
 ## Versions that belong together
 
-Aeneas is made for one Lean, one Mathlib and one Rust, so take all four from here, or from the files of another release that are
-named in the last column.
+Aeneas is made for one Lean, one Mathlib and one Rust, so take all four from here. Mantis works with this release of Aeneas and with
+no other, because its library has been compared with Rust for this one. For another release, take the versions from the files that are
+named in the last column, and let `compare.py` make the list anew.
 
 | Part | Tested version | Where a release says it |
 |---|---|---|

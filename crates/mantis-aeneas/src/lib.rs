@@ -18,7 +18,8 @@ mod written;
 use std::sync::OnceLock;
 
 use mantis_core::{Backend, Candidate, Counterexample, Failure, Limits, Obligation, Outcome, Task, Trusted, Verdict};
-use mantis_lean::{At, GoalState, LeanBackend, Options, Program, Setup, Tried};
+use mantis_lean::{At, GoalState, Known, LeanBackend, Options, Setup, Tried};
+use translate::Translated;
 
 pub use tools::{HOW_TO_GET, TESTED};
 
@@ -81,6 +82,7 @@ impl AeneasBackend {
                     noncomputable: true,
                     ..Options::default()
                 },
+                known: Some(Known { library: "Aeneas", names: tools::compared().1 }),
             });
             Ok(Found { aeneas, lean })
         };
@@ -88,7 +90,12 @@ impl AeneasBackend {
     }
 
     /// The program in Lean, and what is left of the candidate for Lean.
-    fn translated(&self, found: &Found, candidate: &Candidate, limits: &Limits) -> Result<(Program, Candidate), Stop> {
+    fn translated(
+        &self,
+        found: &Found,
+        candidate: &Candidate,
+        limits: &Limits,
+    ) -> Result<(Translated, Candidate), Stop> {
         let mut files = candidate.files.clone();
         let Some(rust) = files.remove(PROGRAM) else {
             return Err(rejected("the files", "one is missing", format!("{PROGRAM} is missing")));
@@ -116,7 +123,7 @@ impl AeneasBackend {
     ) -> Result<GoalState, Failure> {
         let found = self.found()?;
         match self.translated(found, candidate, limits) {
-            Ok((p, c)) => found.lean.program_goal_state(task, &c, &p, line, limits),
+            Ok((t, c)) => found.lean.program_goal_state(task, &c, &t.program, line, limits),
             Err(Stop::No(v)) => Ok(GoalState { places: Vec::new(), note: words(&v) }),
             Err(Stop::Broken(f)) => Err(f),
         }
@@ -133,7 +140,7 @@ impl AeneasBackend {
     ) -> Result<Result<Tried, String>, Failure> {
         let found = self.found()?;
         match self.translated(found, candidate, limits) {
-            Ok((p, c)) => found.lean.program_check_tactic(task, &c, &p, at, tactic, limits),
+            Ok((t, c)) => found.lean.program_check_tactic(task, &c, &t.program, at, tactic, limits),
             Err(Stop::No(v)) => Ok(Err(words(&v))),
             Err(Stop::Broken(f)) => Err(f),
         }
@@ -187,7 +194,7 @@ impl Backend for AeneasBackend {
 
     fn check(&self, task: &Task, candidate: &Candidate, limits: &Limits) -> Result<Verdict, Failure> {
         let found = self.found()?;
-        let (program, rest) = match self.translated(found, candidate, limits) {
+        let (Translated { program, heads }, rest) = match self.translated(found, candidate, limits) {
             Ok(x) => x,
             Err(Stop::No(v)) => return Ok(*v),
             Err(Stop::Broken(f)) => return Err(f),
@@ -197,7 +204,12 @@ impl Backend for AeneasBackend {
             Verdict::Proved(p) => {
                 p.evidence.insert(format!("candidate/{PROGRAM}"), candidate.files[PROGRAM].clone());
                 p.trusted.splice(0..0, found.aeneas.trusted.iter().cloned());
-                p.assumptions.extend(assumptions());
+                let asked = found.lean.asked(task, limits)?.map_err(Failure)?;
+                let functions = asked.iter().filter(|a| !a.proof).map(|a| match heads.get(&a.name) {
+                    Some(h) => format!("`{h}`"),
+                    None => format!("`{}`", a.name),
+                });
+                p.assumptions.extend(assumptions(&functions.collect::<Vec<_>>().join(", ")));
             }
             Verdict::Rejected { feedback, .. } if !feedback.is_empty() => {
                 *feedback += &format!("\nThe program as Lean sees it:\n\n```lean\n{}\n```\n", shown(&program.lean));
@@ -220,18 +232,27 @@ impl Backend for AeneasBackend {
     }
 }
 
-fn assumptions() -> Vec<String> {
+/// `functions` are those that the claims are about, as they begin in Rust.
+fn assumptions(functions: &str) -> Vec<String> {
     vec![
+        format!(
+            "The claims are about these functions of {PROGRAM}: {functions}. In Lean, what a function changes through \
+             `&mut` is a part of its result, so look here whether they are the functions that you want."
+        ),
         "The claims are about the Lean text that Aeneas made of program.rs. That it means the same as the program is \
          trusted: neither Lean nor Mantis checks the translation."
             .into(),
-        "What the program uses of the standard library of Rust is described by the Lean library of Aeneas. That these \
-         descriptions are right is trusted."
+        "What the program uses of the standard library of Rust is described by the Lean library of Aeneas. Everything that \
+         it uses has given the same as Rust's own in the calls that Mantis has compared. That it does so in every call is \
+         trusted."
             .into(),
-        "Arithmetic that overflows is a failure in the translation, as in a build with overflow checks. A claim that a \
-         function succeeds therefore also says that nothing overflows."
+        "The program is built with overflow checks. Arithmetic that overflows is then a panic, and the translation has it as \
+         one. A claim that a function succeeds says that nothing overflows, and holds in a build without the checks too. A \
+         claim that begins with \"if it returns\" need not hold there."
             .into(),
-        "Nothing is said about running out of memory or stack, about running time, or about side channels.".into(),
+        "There is enough memory. Nothing is said about running out of memory or stack, which includes the panic of a `Vec` \
+         that would have more than `isize::MAX` bytes. Nor is anything said about running time or side channels."
+            .into(),
     ]
 }
 

@@ -259,6 +259,34 @@ impl Iterator for CountsToNine {
     }
 }
 
+/// It is not the same from both sides, so it shows which one was asked.
+pub struct Smaller(pub u32);
+impl PartialEq for Smaller {
+    fn eq(&self, o: &Smaller) -> bool {
+        self.0 < o.0
+    }
+}
+/// `==` and `!=` give the same, so it shows which of them was asked.
+pub struct SameTwice(pub u32);
+impl PartialEq for SameTwice {
+    fn eq(&self, o: &SameTwice) -> bool {
+        self.0 == o.0
+    }
+    fn ne(&self, o: &SameTwice) -> bool {
+        self.0 == o.0
+    }
+}
+/// It stops with a panic when it is asked too often.
+pub struct ThreeAtMost(pub u32);
+impl Iterator for ThreeAtMost {
+    type Item = u32;
+    fn next(&mut self) -> Option<u32> {
+        assert!(self.0 < 3);
+        self.0 += 1;
+        Some(self.0)
+    }
+}
+
 // Loops.
 
 // calls: 0 | 1 | 2 | 3 | 5 | 9
@@ -2116,6 +2144,89 @@ pub fn own_count_enum(n: u32) -> u32 {
     let mut s = 0;
     for (i, x) in CountsToNine(n).enumerate() {
         s = (s * 10 + x * i as u32) % 100000;
+    }
+    s
+}
+
+// calls: 0 | 1 | 2
+pub fn enum_code(n: u32) -> (u8, i32) {
+    let k = if n == 0 {
+        Kind::A
+    } else if n == 1 {
+        Kind::B
+    } else {
+        Kind::C
+    };
+    (k as u8, k as i32)
+}
+
+// calls: 0 | 1 | 2 | 3 | 4
+pub fn slice_part_changed(n: usize) -> Vec<u32> {
+    fn change(s: &mut [u32], n: usize) {
+        s[n..].fill(9);
+        s[..1].copy_from_slice(&[7]);
+    }
+    let mut v = [1, 2, 3];
+    change(&mut v, n);
+    v.to_vec()
+}
+
+// calls: 0 | 5
+pub fn unit_or_panic(n: u32) {
+    assert!(n < 3);
+}
+
+// differs: which side of == the program's own eq gets
+// calls: 1, 2 | 2, 1 | 1, 1
+pub fn own_contains_smaller(a: u32, b: u32) -> bool {
+    [Smaller(a)].contains(&Smaller(b))
+}
+
+// calls: 1, 2 | 2, 1 | 1, 1
+pub fn own_slice_eq_smaller(a: u32, b: u32) -> (bool, bool) {
+    let (x, y) = ([Smaller(a)], [Smaller(b)]);
+    (x[..] == y[..], x != y)
+}
+
+// calls: 1, 2 | 2, 1 | 1, 1
+pub fn own_vec_eq_smaller(a: u32, b: u32) -> (bool, bool) {
+    let (x, y) = (vec![Smaller(a)], vec![Smaller(b)]);
+    (x == y, x != y)
+}
+
+// calls: 1, 1 | 1, 2
+pub fn own_slice_eq_same_twice(a: u32, b: u32) -> bool {
+    [SameTwice(a)][..] == [SameTwice(b)][..]
+}
+
+// calls: 1, 1 | 1, 2
+pub fn own_arr_eq_same_twice(a: u32, b: u32) -> (bool, bool) {
+    let (x, y) = ([SameTwice(a)], [SameTwice(b)]);
+    (x == y, x != y)
+}
+
+// differs: which of eq and ne of the program it calls
+// calls: 1, 1 | 1, 2
+pub fn own_vec_eq_same_twice(a: u32, b: u32) -> bool {
+    vec![SameTwice(a)] == vec![SameTwice(b)]
+}
+
+// calls: 1, 1 | 1, 2
+pub fn own_vec_ne_same_twice(a: u32, b: u32) -> bool {
+    vec![SameTwice(a)] != vec![SameTwice(b)]
+}
+
+// differs: how far step_by goes ahead with an iterator of the program
+// calls: 0 | 1 | 2 | 3
+pub fn own_step_by_three(n: u32) -> u32 {
+    ThreeAtMost(n).step_by(4).next().unwrap()
+}
+
+// calls: 0 | 1 | 2 | 3
+pub fn own_take_three(n: u32) -> u32 {
+    let mut s = 0;
+    for x in ThreeAtMost(n).take(2) {
+        s = s * 10 + x;
     }
     s
 }

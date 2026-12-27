@@ -9,9 +9,30 @@ use mantis_run::Job;
 /// The release that the tests of Mantis run with.
 pub const TESTED: &str = "nightly-2026.12.27-fc4a884";
 
+/// What of Aeneas's library gave the same as Rust's own, below a line that names the release. See compare/README.md.
+const COMPARED: &str = include_str!("../compare/compared.txt");
+
+/// The release that has been compared, and the names in Lean of what a program may use, one in each line.
+pub fn compared() -> (&'static str, &'static str) {
+    let (head, names) = COMPARED.split_once('\n').unwrap_or_default();
+    (head.rsplit_once(". ").unwrap_or_default().1, names)
+}
+
+fn has_been_compared(version: &str) -> Result<(), String> {
+    let (release, _) = compared();
+    if version == release {
+        return Ok(());
+    }
+    Err(format!(
+        "MANTIS_AENEAS has {version}, which has not been compared with Rust. What Aeneas says about Rust's library is not \
+         right in every place, so Mantis works only with {release}, for which it has a list of what is. docs/aeneas.md has \
+         the commands to get it, and crates/mantis-aeneas/compare/README.md says how a release is compared."
+    ))
+}
+
 pub const HOW_TO_GET: &str = "four things that belong together are needed, about 1.3 GB to download and 7 GB on disk: \
-     (1) a release of Aeneas (https://github.com/AeneasVerif/aeneas/releases) with its `lean-build-aeneas-...` archive \
-     unpacked into backends/lean/.lake/build, its folder in MANTIS_AENEAS; \
+     (1) the release nightly-2026.12.27-fc4a884 of Aeneas (https://github.com/AeneasVerif/aeneas/releases) with its \
+     `lean-build-aeneas-...` archive unpacked into backends/lean/.lake/build, its folder in MANTIS_AENEAS; \
      (2) the Rust toolchain that its file `rust-toolchain` names, with the component rustc-dev, its folder in \
      MANTIS_AENEAS_RUST; \
      (3) the Lean that backends/lean/lean-toolchain names, its folder in MANTIS_AENEAS_LEAN; \
@@ -106,6 +127,7 @@ fn open() -> Result<Aeneas, String> {
     let mut job = found.job("aeneas", &root);
     job.args = vec!["-version".into()];
     found.version = says(&job)?;
+    has_been_compared(&found.version)?;
     let mut job = found.job("charon", &root);
     job.args = vec!["version".into()];
     let charon = says(&job)?;
@@ -148,5 +170,24 @@ impl Aeneas {
         job.time = Duration::from_secs(60);
         job.fork = true;
         job
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_is_for_the_tested_release() {
+        let (release, names) = compared();
+        assert_eq!(release, format!("aeneas {TESTED}"));
+        assert!(HOW_TO_GET.contains(TESTED));
+        assert_eq!(has_been_compared(release), Ok(()));
+        let why = has_been_compared("aeneas nightly-2027.01.03-0123abc").unwrap_err();
+        assert!(why.contains("has not been compared") && why.contains(TESTED), "{why}");
+        assert!(names.lines().count() > 800 && names.lines().all(|n| n.starts_with("Aeneas.Std.")));
+        for n in ["Aeneas.Std.core.slice.Slice.len", "Aeneas.Std.instHAddUScalarResult"] {
+            assert_eq!(names.lines().any(|l| l == n), n.contains("inst"), "{n}");
+        }
     }
 }

@@ -135,6 +135,8 @@ class Integers:
             self.add(f"{f}_{t}", (t, "u32"), t, f"a.{f}(b)", calls)
         self.add(f"leading_zeros_{t}", (t,), "u32", "a.leading_zeros()", self.some(t, 10, 0, 1, low(t), high(t)))
         self.add(f"consts_{t}", (t,), f"({t}, {t}, u32)", f"let _ = a; ({t}::MIN, {t}::MAX, {t}::BITS)", [(1,)])
+        body = "let mut v = [a, b, a]; v[1..].copy_from_slice(&[b, a]); let w = v.to_vec(); (w[1], w.clone()[2])"
+        self.add(f"copy_{t}", (t, t), f"({t}, {t})", body, [(3, 4)])
         self.add(f"default_{t}", (t,), t, f"let d: {t} = Default::default(); a | d", [(5,)])
         if t in UNSIGNED:
             self.add(f"is_power_of_two_{t}", (t,), "bool", "a.is_power_of_two()", self.some(t, 8, 0, 1, 64))
@@ -172,6 +174,9 @@ class Integers:
         """What a panic says is no part of a claim, but the program has to know how to print it."""
         self.add(f"assert_eq_{t}", (t, t), t, "assert_eq!(a, b); a", [(3, 3), (3, 4)])
         self.add(f"assert_ne_{t}", (t, t), t, "assert_ne!(a, b); a", [(3, 3), (3, 4)])
+        # Aeneas does not know "{}" for 128 bits.
+        text = "{:?}" if "128" in t else "{} is too large: {0:?}"
+        self.add(f"panic_text_{t}", (t,), t, f'if a > 5 {{ panic!("{text}", a) }} a', [(3,), (9,)])
         body = f"let r: Result<{t}, {t}> = if a > 5 {{ Ok(a) }} else {{ Err(a) }};"
         self.add(f"unwrap_{t}", (t,), t, f"{body} r.unwrap()", [(3,), (9,)])
         self.add(f"expect_{t}", (t,), t, f'{body} r.expect("small")', [(3,), (9,)])

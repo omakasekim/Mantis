@@ -1,5 +1,6 @@
 //! From `program.rs` to `Program.lean`.
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use mantis_core::{Failure, Limits};
@@ -9,7 +10,7 @@ use mantis_run::{Done, Folder, Job};
 use crate::llbc::{self, Json};
 use crate::tools::{Aeneas, HOW_TO_GET};
 use crate::written::{self, Written};
-use crate::{PROGRAM, Stop, rejected, words};
+use crate::{PROGRAM, Stop, rejected, text, words};
 
 fn io(path: &Path) -> impl Fn(std::io::Error) -> Failure {
     move |e| Failure(format!("{}: {e}", path.display()))
@@ -58,7 +59,13 @@ fn said(done: &Done, job: &Job) -> String {
 /// The most that is read of what Charon says about a program.
 const LLBC_BYTES: u64 = 200 << 20;
 
-pub fn translate(aeneas: &Aeneas, rust: &str, limits: &Limits) -> Result<Program, Stop> {
+pub struct Translated {
+    pub program: Program,
+    /// How the functions begin in Rust, by their names in Lean.
+    pub heads: BTreeMap<String, String>,
+}
+
+pub fn translate(aeneas: &Aeneas, rust: &str, limits: &Limits) -> Result<Translated, Stop> {
     let dir = tempfile::Builder::new()
         .prefix("translate-")
         .tempdir_in(&limits.work)
@@ -72,9 +79,17 @@ pub fn translate(aeneas: &Aeneas, rust: &str, limits: &Limits) -> Result<Program
         llbc::DEEP => rejected("the size of the program", "something is too deep", format!("The program: {e}.")),
         _ => Stop::Broken(Failure(format!("what Charon wrote cannot be read: {e}"))),
     })?;
+    let odd = |e: String| Failure(format!("what Charon wrote is not as expected: {e}"));
+    if let Some(line) = llbc::own_clone(&read).map_err(odd)? {
+        let why = format!(
+            "{PROGRAM}, line {line}: an `impl Clone` of your own cannot be used. How often Rust's library calls it, in \
+             `vec![x; 3]` for example, is not what the translation says. Use `#[derive(Clone)]`, or a function with another \
+             name."
+        );
+        return Err(rejected("the translation does what Rust does", "that is not known", why));
+    }
     let mark = Mark::of(rust);
-    let other = llbc::renamed(&llbc, &read, &mark)
-        .map_err(|e| Failure(format!("what Charon wrote is not as expected: {e}")))?;
+    let other = llbc::renamed(&llbc, &read, &mark).map_err(odd)?;
     let first = lean(aeneas, &dir, "first", &llbc, limits)?;
     // What a panic says is not in the translation, and so it may be anything.
     if let Some(t) = llbc::unwritable(&read, first.contains("toStr")) {
@@ -84,13 +99,51 @@ pub fn translate(aeneas: &Aeneas, rust: &str, limits: &Limits) -> Result<Program
         );
         return Err(rejected("the texts in the program", "one cannot be written in Lean", why));
     }
+    let heads = heads(&first, rust);
     let first = definitions(&first)?;
     let second = definitions(&lean(aeneas, &dir, "second", &other, limits)?)?;
-    Ok(Program {
+    let program = Program {
         twin: Twin { names: pairs(&first.names, &second.names, &mark)?, lean: second.lean, mark },
         lean: first.lean,
         origin: [("program/how.txt".to_string(), how(aeneas))].into(),
-    })
+    };
+    Ok(Translated { program, heads })
+}
+
+/// The heads of the functions in the program. Aeneas writes above each definition where it stands in Rust:
+/// `Source: 'program.rs', lines 3:0-17:1`, with a line above it that ends in `]:`, or says that it is a loop.
+fn heads(lean: &str, rust: &str) -> BTreeMap<String, String> {
+    let mut all = BTreeMap::new();
+    let (mut function, mut place) = (false, None);
+    for l in lean.lines() {
+        if let Some(c) = l.strip_prefix("/-- ") {
+            (function, place) = (c.starts_with('[') && c.ends_with("]:"), None);
+        } else if let Some(p) = l.strip_prefix("    Source: 'program.rs', lines ") {
+            place = Some(p);
+        } else if let Some(d) = l.strip_prefix("def ") {
+            let name = d.split([' ', ':']).next().unwrap_or_default();
+            let text = place.take().filter(|_| function).and_then(|p| between(rust, p));
+            if let Some(head) = text.and_then(|t| text::head(&t)) {
+                all.insert(name.replace(['«', '»'], ""), head);
+            }
+        }
+    }
+    all
+}
+
+/// The part of a text from one line and column to another: `3:0-17:1`.
+fn between(text: &str, place: &str) -> Option<String> {
+    let number = |s: &str| s.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<usize>().ok();
+    let point = |s: &str| s.split_once(':').and_then(|(l, c)| Some((number(l)?, number(c)?)));
+    let (from, to) = place.split_once('-')?;
+    let ((first, begin), (last, end)) = (point(from)?, point(to)?);
+    let mut out = String::new();
+    for (i, l) in text.lines().enumerate().skip(first.checked_sub(1)?).take_while(|(i, _)| *i < last) {
+        let (from, to) = (if i + 1 == first { begin } else { 0 }, if i + 1 == last { end } else { usize::MAX });
+        out.extend(l.chars().take(to).skip(from));
+        out.push('\n');
+    }
+    Some(out)
 }
 
 /// What Charon says about the program.
@@ -148,6 +201,7 @@ fn lean(aeneas: &Aeneas, dir: &Path, name: &str, llbc: &str, limits: &Limits) ->
 
 /// The same with nothing in it but definitions.
 fn definitions(lean: &str) -> Result<Written, Stop> {
+    let lean = &without_unused(lean);
     let unknown = unknown(lean);
     if !unknown.is_empty() {
         let why = format!(
@@ -164,6 +218,23 @@ fn definitions(lean: &str) -> Result<Written, Stop> {
         );
         rejected("the translated program has definitions only", "there is something else in it", why)
     })
+}
+
+/// The text without what Aeneas has only declared and nothing uses. `vec![a, b]` leaves a type of Rust's library there,
+/// and `v.clone()` a function. The parts of the text have an empty line between them.
+fn without_unused(lean: &str) -> String {
+    let (mut kept, mut words) = (Vec::new(), HashSet::new());
+    // From the end, because only what comes after a declaration can use it.
+    for part in lean.rsplit("\n\n") {
+        let declared = part.lines().find_map(|l| l.strip_prefix("axiom ")).filter(|_| part.starts_with("/-- ["));
+        let name = declared.and_then(|l| l.split_whitespace().next());
+        if name.is_none_or(|n| words.contains(n)) {
+            words.extend(part.split(|c: char| !(c.is_alphanumeric() || "_.'!?«»".contains(c))));
+            kept.push(part);
+        }
+    }
+    kept.reverse();
+    kept.join("\n\n")
 }
 
 /// Which definition of the one text is which of the other.
@@ -189,8 +260,8 @@ pub fn try_it(aeneas: &Aeneas) -> Result<(), Failure> {
     let limits = Limits { time: std::time::Duration::from_secs(120), memory_mb: 4096, work: dir.path().to_path_buf() };
     let wrong = |why: &str| Failure(format!("Aeneas does not translate a small program here: {why}. {HOW_TO_GET}"));
     match translate(aeneas, "pub fn one() -> u8 { 1 }\n", &limits) {
-        Ok(p) if p.lean.contains("def one : Result Std.U8") => Ok(()),
-        Ok(p) => Err(wrong(&format!("this came out: {}", cut(&p.lean, 2000)))),
+        Ok(t) if t.program.lean.contains("def one : Result Std.U8") => Ok(()),
+        Ok(t) => Err(wrong(&format!("this came out: {}", cut(&t.program.lean, 2000)))),
         Err(Stop::Broken(f)) => Err(f),
         Err(Stop::No(v)) => Err(wrong(&words(&v))),
     }
@@ -202,7 +273,7 @@ fn unknown(lean: &str) -> Vec<String> {
     let mut comment = "";
     for l in lean.lines() {
         if let Some(c) = l.strip_prefix("/-- [") {
-            comment = c.split(']').next().unwrap_or_default();
+            comment = c.rsplit_once(']').map_or(c, |(path, _)| path);
         }
         let l = l.strip_prefix("noncomputable ").unwrap_or(l);
         if l.starts_with("axiom ") || l.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == "sorry") {
@@ -220,8 +291,9 @@ fn how(aeneas: &Aeneas) -> String {
          --dest-file program.llbc -- {PROGRAM} \\\n    \
          --crate-type=lib --crate-name=program --edition=2024 -Coverflow-checks=on\n\
          aeneas -backend lean -use-lean-modules false -dest . program.llbc\n\n\
-         One thing in it is from Mantis: at a definition whose name has a dot stands `_root_.program.` before the name,\n\
-         so that Lean looks for the names in it where Aeneas means them.\n\n\
+         Two things in it are from Mantis. At a definition whose name has a dot stands `_root_.program.` before the name,\n\
+         so that Lean looks for the names in it where Aeneas means them. And what Aeneas only declares, as an `axiom`, is\n\
+         left out where nothing uses it.\n\n\
          Mantis translated the program twice, the second time with other names for everything that the program names\n\
          itself, and Lean made the same of both. So no name in the program hides another one that is meant.\n\n\
          recheck.sh checks the proof about Program.lean, not that the translation is right. To make it again, run these\n\
@@ -259,11 +331,48 @@ mod tests {
     }
 
     #[test]
+    fn functions_begin_in_rust() {
+        let rust = "// ä\npub fn add(x: &mut u64) {\n    while *x < 9 { *x += 1; }\n}\npub struct P; impl P { pub fn new() -> P { P } }\n";
+        let lean = "/-- [program::add]: loop 0:\n    Source: 'program.rs', lines 3:4-3:29\n    Visibility: public -/\ndef add_loop\n\n\
+                    /-- [program::add]:\n    Source: 'program.rs', lines 2:0-4:1\n    Visibility: public -/\n@[reducible]\ndef add (x : Std.U64) :=\n\n\
+                    /-- [program::P]\n    Source: 'program.rs', lines 5:0-5:13 -/\ndef P := Unit\n\n\
+                    /-- [program::{program::P}::new]:\n    Source: 'program.rs', lines 5:23-5:46 -/\ndef «P».new : Result P\n\n\
+                    /-- [core::f]:\n    Source: '/rustc/f.rs', lines 1:0-2:0 -/\ndef core.f : Nat\n";
+        let found = heads(lean, rust);
+        let found: Vec<(&str, &str)> = found.iter().map(|(n, h)| (&**n, &**h)).collect();
+        assert_eq!(found, [("P.new", "pub fn new() -> P"), ("add", "pub fn add(x: &mut u64)")]);
+        for bad in ["", "1:0", "0:0-1:1", "x:0-1:1", "9:0-9:1"] {
+            assert!(between(rust, bad).is_none_or(|t| t.is_empty()), "{bad}");
+        }
+    }
+
+    #[test]
     fn what_has_no_meaning() {
         let l =
             "/-- [program::f]:\n    x -/\ndef f := 1\n\n/-- [core::hint::black_box]:\n  y -/\n@[a]\naxiom z : Nat\n";
         assert_eq!(unknown(l), ["`core::hint::black_box`"]);
         assert_eq!(unknown("/-- [a::b]: -/\ndef x := sorry"), ["`a::b`"]);
         assert!(unknown("def sorry_not := 1").is_empty());
+        assert_eq!(
+            unknown("/-- [core::slice::{[T]}::windows]:\n    x -/\naxiom a : Nat"),
+            ["`core::slice::{[T]}::windows`"]
+        );
+    }
+
+    #[test]
+    fn what_nothing_uses() {
+        let part = |name: &str, lean: &str| format!("/-- [{name}]\n    Source: 'x.rs' -/\n@[a]\n{lean}\n\n");
+        let begin = "import Aeneas\n\nnamespace program\n\n";
+        let (a, b) = (part("core::A", "axiom core.A (T : Type) : Type"), part("core::B", "axiom core.B : Nat"));
+        let c = part("core::C", "axiom core.C\n  : core.A Nat → Nat");
+        let f = |with: &str| part("program::f", &format!("def f := {with}")) + "end program\n";
+        let all = |f: &str| format!("{begin}{a}{b}{c}{f}");
+        assert_eq!(
+            without_unused(&all(&f("core.D core.Ab a.core.A"))),
+            format!("{begin}{}", f("core.D core.Ab a.core.A"))
+        );
+        assert_eq!(without_unused(&all(&f("(core.B)"))), format!("{begin}{b}{}", f("(core.B)")));
+        assert_eq!(without_unused(&all(&f("core.C 1"))), format!("{begin}{a}{c}{}", f("core.C 1")));
+        assert_eq!(without_unused(&f("\n\n\n1")), f("\n\n\n1"));
     }
 }

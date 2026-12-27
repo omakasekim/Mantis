@@ -1,5 +1,5 @@
 /-
-The part of Mantis that decides about Lean tasks. It is run as a program and has two commands.
+The part of Mantis that decides about Lean tasks. It is run as a program with a command.
 
 `export` runs where the code of an agent has run before, so nothing it prints is believed. It writes the
 constants of some modules as text, in the format of lean4export (one JSON object in a line).
@@ -7,6 +7,9 @@ constants of some modules as text, in the format of lean4export (one JSON object
 `judge` never loads a file an agent had a part in. It takes the text of the specification and the text of the
 candidate, gives every declaration in them to the kernel of Lean, on top of the library alone, and then builds
 the claim itself, out of the type that stands in the specification.
+
+`same` and `uses` look at a module that a translator made of a program: whether Lean takes each name in it for what is
+meant, and whether it uses only what is known to be right.
 -/
 import Lean
 import Shim
@@ -331,6 +334,100 @@ def same (one two : HashMap Name ConstantInfo) (wanted : List (Name × Name)) : 
 def constantsOf (mod : Name) : IO (HashMap Name ConstantInfo) := do
   let (data, _) ← readModuleData (← findOLean mod)
   return data.constNames.zip data.constants |>.foldl (fun all (n, c) => all.insert n c) {}
+
+/-! ### What a program uses of the library of a translator
+
+That library says in Lean what the library of the language does, and a proof is about the program only as far as this is
+right. So a program may use only what has been compared with the original. The walk is the one that made the list, in
+`compare/uses.lean` of `mantis-aeneas`: everything that a function rests on, directly or through other parts of the
+program, but for theorems, which do not change what it does.
+
+Some of it agrees with Rust for one program and not for another. That is looked at in the terms. -/
+
+/-- Whether there is one of these texts in a part of the name. -/
+def says (n : Name) (texts : List String) : Bool :=
+  n.components.any fun c => texts.any fun t => (c.toString.splitOn t).length > 1
+
+def signed : List String := ["I8", "I16", "I32", "I64", "I128", "Isize"]
+
+/-- A machine number that is written out, or a constant of the program that is one. -/
+partial def numberOf (env : Environment) (own : Name → Bool) (e : Expr) : Option Int := do
+  let e := e.consumeMData
+  let .const n _ := e.getAppFn | none
+  if own n then
+    guard e.isConst
+    numberOf env own (← (← env.find? n).value?)
+  else
+    guard (n matches .str _ "ofInt" && e.getAppNumArgs == 2)
+    (e.getArg! 0).consumeMData.int?
+
+/-- The term without what is fine in it. `fine` gives for that what is to be looked at further. -/
+partial def without (fine : Expr → Option (List Expr)) (e : Expr) : Expr :=
+  e.replace fun e => (fine e).map fun rest => mkAppN (.sort .zero) (rest.map (without fine)).toArray
+
+/-- `x % y` for signed numbers, where `y` is a number that is known and is not -1. -/
+def fineRemainder (env : Environment) (own : Name → Bool) (e : Expr) : Option (List Expr) := do
+  guard (e.isAppOfArity ``HMod.hMod 6 && (e.getArg! 3).getAppFn.isConstOf `Aeneas.Std.instHModIScalarResult)
+  guard ((← numberOf env own (e.getArg! 5)) != -1)
+  return [e.getArg! 4]
+
+/-- Functions that ask an `impl` of the program in another way than Rust's library does, where in their arguments it
+stands, and what they are called in Rust. -/
+def asksOtherwise : List (Name × Nat × String) := [
+  (`Aeneas.Std.core.slice.Slice.contains, 1, "contains"),
+  (`Aeneas.Std.core.iter.adapters.step_by.IteratorStepBy.next, 2, "step_by"),
+  (`Aeneas.Std.core.iter.traits.iterator.IteratorStepBy, 2, "step_by")]
+
+/-- What a definition of the program has in it for which the translation is not what Rust does. -/
+def otherwise (env : Environment) (own : Name → Bool) (c : ConstantInfo) : Option String := Id.run do
+  let terms := c.type :: (c.value? (allowOpaque := true)).toList
+  let used := terms.foldl (init := (#[] : Array Name)) fun all e => all ++ e.getUsedConstants
+  let left (n : Name) (fine : Expr → Option (List Expr)) :=
+    used.contains n && terms.any fun e => (without fine e).getUsedConstants.contains n
+  if left `Aeneas.Std.instHModIScalarResult (fineRemainder env own) then
+    return some "takes the remainder of signed numbers. For the smallest number and -1 Rust panics, and in the \
+      translation it is 0. So after `%` there has to be a number that is written out, or a constant that is one, and \
+      not -1. Or use unsigned numbers"
+  if used.any fun n => n matches .str _ "checked_rem" && says n ("IScalar" :: signed) then
+    return some "uses `checked_rem` of signed numbers. For the smallest number and -1 it is `None` in Rust, and 0 in the \
+      translation. Use unsigned numbers"
+  let back (n : Name) := !own n && (says n ["DoubleEnded"] || n.components.any [`next_back, `Rev, `rev].contains)
+  if used.any (says · ("IScalarStep" :: signed.map ("Step" ++ ·))) && used.any back then
+    return some "goes through a range of signed numbers from its end. In Rust that works below 0 too, and in the \
+      translation it is a panic there. Use a range of unsigned numbers, or a loop that counts down"
+  -- A type of the program may stand there, and what a generic function gets is not known.
+  let foreign (e : Expr) := e.hasLooseBVars || e.getUsedConstants.any fun n =>
+    own n && !(env.find? n).any (·.type.getForallBody.isSort)
+  for (f, i, rust) in asksOtherwise do
+    let fine (e : Expr) := if e.isAppOf f && e.getAppNumArgs > i && !foreign (e.getArg! i) then some e.getAppArgs.toList
+      else none
+    if left f fine then
+      return some s!"uses `{rust}` with something that has an `impl` in the program, or in a generic function. Rust asks \
+        such an `impl` in another way than the translation does. Write a loop"
+  return none
+
+/-- Why the functions `wanted` of the module `mod`, which was made of a program, may not do what they do there. `known`
+is what has been compared of `library`. -/
+def uses (env : Environment) (mod library : Name) (known : NameSet) (wanted : List Name) : Option String := Id.run do
+  let within (n : Name) := (env.getModuleIdxFor? n).bind fun i => env.header.moduleNames[i.toNat]?
+  let own (n : Name) := within n == some mod
+  let mut seen : NameSet := {}
+  -- What is still to be looked at, and the function to name for it: Lean itself makes `f.match_1`.
+  let mut next := wanted.map fun f => (f, f)
+  repeat
+    let (n, above) :: rest := next | break
+    next := rest
+    if seen.contains n then continue
+    seen := seen.insert n
+    let some c := env.find? n | continue
+    let f := if n.isInternalDetail then above else n
+    if let some why := otherwise env own c then return s!"`{f}` {why}."
+    for p in c.type.getUsedConstants ++ ((c.value? (allowOpaque := true)).map (·.getUsedConstants)).getD #[] do
+      if own p then next := (p, f) :: next
+      else if (within p).any (·.getRoot == library) && !known.contains p && !(env.find? p matches some (.thmInfo _)) then
+        return s!"`{f}` uses `{p.replacePrefix `Aeneas.Std .anonymous}`. Mantis has not compared what the translation \
+          says about it with Rust's own. Write it without, for example with a loop of your own."
+  return none
 
 /-! ### Reading -/
 
@@ -705,9 +802,19 @@ def main (args : List String) : IO UInt32 := do
       | _ => none
     if let .error e := same (← constantsOf one.toName) (← constantsOf two.toName) wanted then IO.println e
     return 0
+  | ["uses", mod, library] =>
+    -- The list, a line `---`, and the functions that the claims are about.
+    let [known, wanted] := parts ((← (← IO.getStdin).readToEnd).splitOn "\n") | return 2
+    let own := mod.toName
+    let env ← importModules #[{ module := own }] {} (trustLevel := 1024) (loadExts := false) (level := .private)
+    let names (l : List String) := l.filter (· != "") |>.map String.toName
+    for n in names wanted do unless env.contains n do throw (.userError s!"there is no {n}")
+    if let some why := uses env own library.toName (.ofList (names known)) (names wanted) then IO.println why
+    return 0
   | ["judge"] => judgeMain false none
   | ["judge", path] => judgeMain false (some path)
   | ["judge-spec"] => judgeMain true none
-  | _ => IO.eprintln "usage: export MODULE ROOT [NAME ...] | same MODULE MODULE | judge [EXPORT] | judge-spec"; return 2
+  | _ => IO.eprintln "usage: export MODULE ROOT [NAME ...] | same MODULE MODULE | uses MODULE LIBRARY | judge [EXPORT] | \
+    judge-spec"; return 2
 
 end Gate

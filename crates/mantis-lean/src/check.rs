@@ -51,6 +51,17 @@ pub struct Setup {
     pub libraries: Vec<PathBuf>,
     /// Allowed beside what `lean.json` allows.
     pub options: Options,
+    pub known: Option<Known>,
+}
+
+/// What a program that was translated to Lean may use of the library of the translator, which describes that of its
+/// language: only what has been compared with the original.
+#[derive(Clone, Copy, Debug)]
+pub struct Known {
+    /// The modules of the library are at and below this one.
+    pub library: &'static str,
+    /// What of it may be used, one name in each line.
+    pub names: &'static str,
 }
 
 /// Lean text that a translator made from a program of the candidate. The candidate's own Lean files come after it
@@ -575,6 +586,9 @@ impl Tools {
         if let Err(why) = self.unmistakable("Program", &compiled, &program.twin, limits)? {
             return Err(rejected("Lean takes every name in the program for what it is", "it does not", why));
         }
+        if let Err(why) = self.known(spec, &compiled, limits)? {
+            return Err(rejected("the translation does what Rust does", "that is not known", why));
+        }
         let job = self.program("Main.lean", &[&compiled], &["export", "Program.Names", "Program"], limits);
         let done = self.start(&job)?;
         if !done.ok() {
@@ -622,6 +636,23 @@ impl Tools {
         }
         let said = String::from_utf8_lossy(&done.stdout).trim().to_string();
         if said.is_empty() { Ok(Ok(())) } else { no(said) }
+    }
+
+    /// Whether the functions that are asked for use only what is known to be right of the library of the translator. The
+    /// program is compiled in `folder`. The inner error is about it.
+    fn known(&self, spec: &Spec, folder: &Path, limits: &Limits) -> Result<Result<(), String>, Failure> {
+        let Some(known) = &self.setup.known else { return Ok(Ok(())) };
+        let mut job = self.program("Main.lean", &[folder], &["uses", "Program", known.library], limits);
+        job.stdin = format!("{}\n---\n", known.names.trim_end()).into_bytes();
+        for f in spec.fields.iter().filter(|f| !f.proof) {
+            job.stdin.extend(format!("program.{}\n", f.name).into_bytes());
+        }
+        let done = self.start(&job)?;
+        if !done.ok() {
+            return Err(Failure(self.broke("the look at what the program uses", &job, &done)));
+        }
+        let said = String::from_utf8_lossy(&done.stdout).trim().to_string();
+        Ok(if said.is_empty() { Ok(()) } else { Err(said) })
     }
 
     fn program_folder(&self) -> Result<tempfile::TempDir, Failure> {

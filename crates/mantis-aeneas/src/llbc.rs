@@ -194,6 +194,31 @@ fn find(j: &Json, key: &str, texts: bool) -> Option<String> {
     }
 }
 
+/// The line of a `Clone` that the program wrote itself. `vec![x; 3]` clones `x` twice in Rust and three times in
+/// Aeneas's library, and it is not the only one that counts in another way. With what `derive` makes that is no
+/// difference.
+pub fn own_clone(j: &Json) -> Result<Option<usize>, String> {
+    let traits: Vec<Option<&Json>> = j.items("trait_decls").collect();
+    for i in j.items("trait_impls").flatten().filter(|i| is_local(i)) {
+        let found = || {
+            let meta = i.get("item_meta")?;
+            let of = traits.get(i.get("impl_trait")?.get("id")?.number()?).copied().flatten()?;
+            let clone = of.get("item_meta")?.get("lang_item")?.text() == Some("Clone");
+            let derived = meta.get("attr_info")?.get("attributes")?.raw.contains("\"AutomaticallyDerived\"");
+            // The compiler has one for each function and closure that is copied.
+            let builtin = i.get("src")?.text() == Some("Builtin");
+            let line = meta.get("span")?.bare().get("data")?.get("beg")?.get("line")?.number()?;
+            Some((clone && !derived && !builtin).then_some(line))
+        };
+        match found() {
+            Some(None) => {}
+            Some(line) => return Ok(line),
+            None => return Err("it does not say which trait something implements".into()),
+        }
+    }
+    Ok(None)
+}
+
 const KINDS: [&str; 5] = ["type_decls", "fun_decls", "global_decls", "trait_decls", "trait_impls"];
 
 /// The same file, but every name that the program chose has a mark and a number after it. Names that come from
@@ -445,6 +470,25 @@ mod tests {
         assert_eq!(new.matches(&format!("\"P{begin}")).count(), 3);
         assert!(new.contains(r#""elem":{"Ident":["core",0]}}},"elem":{"Ident":["run",0]}"#), "{new}");
         assert!(new.contains(r#""source_text":"P \"P\"""#));
+    }
+
+    #[test]
+    fn a_clone_of_its_own() {
+        let ask = |local: bool, lang: &str, made: &str, src: &str| {
+            let t = format!(
+                r#"{{"translated":{{"trait_decls":[null,{{"Ok":{{"item_meta":{{"lang_item":{lang}}}}}}}],"trait_impls":[{{"Ok":{{"impl_trait":{{"id":1}},"src":{src},"item_meta":{{"is_local":{local},"attr_info":{{"attributes":[{made}]}},"span":{{"Untagged":{{"data":{{"beg":{{"line":7}}}}}}}}}}}}}}]}}}}"#
+            );
+            own_clone(&Json::read(&t).unwrap())
+        };
+        assert_eq!(ask(true, "\"Clone\"", "", "\"Normal\""), Ok(Some(7)));
+        assert_eq!(ask(true, "\"Clone\"", "", r#"{"Closure":{}}"#), Ok(Some(7)));
+        assert_eq!(ask(true, "\"Clone\"", "", "\"Builtin\""), Ok(None));
+        assert_eq!(ask(true, "\"Clone\"", r#"{"Builtin":"AutomaticallyDerived"}"#, "\"Normal\""), Ok(None));
+        assert_eq!(ask(true, "\"PartialEq\"", "", "\"Normal\""), Ok(None));
+        assert_eq!(ask(true, "null", "", "\"Normal\""), Ok(None));
+        assert_eq!(ask(false, "\"Clone\"", "", "\"Normal\""), Ok(None));
+        let unknown = r#"{"translated":{"trait_decls":[],"trait_impls":[{"Ok":{"item_meta":{"is_local":true}}}]}}"#;
+        assert!(own_clone(&Json::read(unknown).unwrap()).is_err());
     }
 
     #[test]

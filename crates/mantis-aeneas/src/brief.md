@@ -47,9 +47,28 @@ About the translation:
 
 Rules:
 
-- The program is safe Rust in one file, without crates, `cfg`, `macro_rules!`, `static`, `debug_assert!`, `impl Drop`,
-  and only with attributes such as `derive` and `inline`. Of the standard library, only what Aeneas knows can be used.
-  A text in it has only ASCII characters, and no quote, `\` or line end.
+- The program is safe Rust in one file, without crates, `cfg`, `static` and `impl Drop`, and only with attributes such as
+  `derive` and `inline`. The only macros are `assert!`, `assert_eq!`, `assert_ne!`, `matches!`, `panic!`, `unreachable!`
+  and `vec!`. A text in it has only ASCII characters, and no quote, `\` or line end.
+- Of the standard library, only what Mantis has compared with its description in Lean can be used. This is there:
+  - for numbers: `min`, `max`, `clamp`, `from`, `as`, `wrapping_add` and its like, `rotate_left`, `to_le_bytes`;
+  - in `for`: a range, or `iter()` of a slice, an array or a `Vec`, and after that at most one of `rev`, `step_by`,
+    `take`, `enumerate`, for ranges also `take_while` and `zip`; or `iter_mut()`, with nothing after it;
+  - for slices: `len`, `is_empty`, `get`, `[a..b]`, `split_at`, `chunks_exact`, `contains`, `swap`, `reverse`, `fill`,
+    `copy_from_slice`, `to_vec`;
+  - `Vec` with `push`, `insert`, `resize`, `extend_from_slice`, `clone`, and `collect` from a range;
+  - `Option` and `Result` with `map`, `map_err`, `unwrap`, `unwrap_or`, `ok_or`, `is_some`; `?` only on a `Result`;
+  - `Box`, closures, `core::mem::swap` and `replace`, and an `Iterator` of your own, if nothing in the program uses `rev`,
+    `zip`, `take_while` or `collect`.
+
+  This is not: `HashMap`, `String`, `pow`, `abs_diff`, `count_ones`, `try_into`; `first`, `last`, `windows`, `sort` and
+  `binary_search` of a slice; `pop`, `remove` and `clear` of a `Vec`; `for x in v` with a `Vec` or an array by value or
+  as `&v`; `map`, `filter`, `sum`, `min`, `any`, `fold` of an iterator. A loop with an index does all of these.
+- Arithmetic is between values: for `x: &u32`, write `*x * 3` and not `x * 3`. No `match` on a `char`, no `==` of texts and
+  no `break` out of a loop around the inner one.
+- After `%` for signed numbers there has to be a literal such as `10`, or a constant that is one. A range of signed numbers
+  cannot be gone through from its end. `Clone` and `Debug` are derived and not written, and there is no `fn ne` and no
+  `fn fmt` in the program.
 - Imports in Lean: `Spec`, `Program`, `Program.Names`, `Aeneas`, what is below `Aeneas`, `Mathlib`, `Batteries` and
   `Std`, and your own files. Of Mathlib only the parts are sure to be there that Aeneas uses itself.
 - You may leave `sorry` in a proof to see the goal at that place; the answer counts only without it.

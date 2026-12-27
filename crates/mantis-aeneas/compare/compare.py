@@ -9,8 +9,8 @@ with its translation, and compares what comes out: a value or a panic.
     compare.py --write    writes compared.txt
     compare.py --only X   compares the functions with X in their names
 
-The functions are in integers.py (for each integer type) and in programs.rs. A function that is marked with "differs" has
-to differ: these are the models that Mantis refuses. The variables MANTIS_AENEAS, MANTIS_AENEAS_RUST, MANTIS_AENEAS_LEAN
+The functions are in integers.py (for each integer type), in programs.rs and in few.rs. A function that is marked with
+"differs" has to differ: this is what Mantis refuses. The variables MANTIS_AENEAS, MANTIS_AENEAS_RUST, MANTIS_AENEAS_LEAN
 and MANTIS_AENEAS_MATHLIB say where everything is, as for Mantis itself.
 """
 
@@ -34,7 +34,7 @@ HEAD = re.compile(r"((?://[^\n]*\n)*)pub fn (\w+)\(([^)]*)\)")
 
 
 def value(t, text):
-    """An argument in programs.rs: a number, MAX-1, MIN+3, true or 'x'."""
+    """An argument in a file with functions: a number, MAX-1, MIN+3, true or 'x'."""
     if t == "bool":
         return {"true": True, "false": False}[text]
     if t == "char":
@@ -59,9 +59,9 @@ def in_lean(t, x):
     return f"({t}Of ({x}))" if "size" in t else f"({x})#{t}"
 
 
-def programs():
-    """programs.rs: its text, and its functions as integers.py has them."""
-    text = (HERE / "programs.rs").read_text()
+def programs(file):
+    """A file with functions: its text, and its functions as integers.py has them."""
+    text = (HERE / file).read_text()
     found = []
     for notes, name, inside in HEAD.findall(text):
         note = dict(re.findall(r"// (calls|differs): (.*)", notes))
@@ -143,11 +143,12 @@ def main():
     ask.add_argument("--keep", metavar="FOLDER", type=pathlib.Path, help="leave all files in this new folder")
     ask = ask.parse_args()
     tools = Tools()
-    text, own = programs()
-    numbers, own = ([f for f in fs if ask.only in f[0]] for fs in (integers.Integers().all, own))
+    numbers = [f for f in integers.Integers().all if ask.only in f[0]]
+    files = [(text, [f for f in fs if ask.only in f[0]]) for text, fs in map(programs, ("programs.rs", "few.rs"))]
+    own = [f for _, fs in files for f in fs]
     size = -(-len(numbers) // PARTS) or 1
     parts = [("\n".join(f[1] for f in p), p) for p in (numbers[i : i + size] for i in range(0, len(numbers), size))]
-    parts += [(text, own)] if own else []
+    parts += [(text, fs) for text, fs in files if fs]
     rust, lean, uses, unknown = {}, {}, {}, {}
     with tempfile.TemporaryDirectory() as temporary, ThreadPoolExecutor(AT_ONCE) as pool:
         folder = ask.keep or pathlib.Path(temporary)

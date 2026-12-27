@@ -19,7 +19,11 @@ end Spec
 
 - The types: `U8` to `U128`, `I8` to `I128`, `Usize`, `Isize`, `Bool`, `Slice T` for `&[T]`, `Array T 32#usize` for
   `[T; 32]`, `alloc.vec.Vec T` for `Vec<T>`, `Option T`, and tuples with `×`. The result stands in `Result`, always.
-- A `&mut T` argument becomes an argument and one more value in the result.
+- A `&mut T` argument becomes an argument and one more value in the result. So `fn f(x: &mut u64)` and
+  `fn f(x: u64) -> u64` have the same type in Lean. If only one of them is right, say so in the notes; the result shows
+  how each function begins in Rust.
+- A program can use only a part of Rust's library: numbers, slices, arrays, `Vec`, `Option` and `Result`, but no `String`
+  and no `HashMap`.
 - `f x ⦃ r => P r ⦄` claims that `f x` ends without panic and overflow and that `P` holds of its result. Without that
   form, `f x = .ok r → P r` says nothing about a function that always panics.
 - `x.val` is the number that a machine number stands for, a `Nat` or an `Int`. Write what is right about these numbers.

@@ -15,21 +15,25 @@ this and nothing else.** The list belongs to one release of Aeneas, named in its
 
 ## What it found
 
-1,417 functions with 13,400 calls, with numbers at the edges of all twelve integer types. In the tested release four things differ:
+1,459 functions with 13,489 calls, with numbers at the edges of all twelve integer types. In the tested release these differ:
 
 | Rust | Aeneas | Mantis |
 |---|---|---|
-| `i32::MIN % -1` panics, `checked_rem` gives `None` | 0 | refuses the remainder of signed numbers, but not by a literal: `x % 10` |
+| `i32::MIN % -1` panics, `checked_rem` gives `None` | 0 | refuses the remainder of signed numbers, but not by a literal or a constant: `x % 10` |
 | `(-3..3).rev()` begins with 2 | stops with a panic, as if a signed number could not go below 0 | refuses signed ranges that go backwards |
 | `vec![x; 3]`, `resize`, `fill` move the last `x` and clone the others | clones all | refuses a `Clone` that is not derived |
 | `Vec::with_capacity(usize::MAX)` panics | succeeds | says in each result that nothing is claimed about memory |
+| `s.contains(&x)` asks `y == x` for each `y` in `s` | asks `x == y` | refuses it with an `impl PartialEq` of the program, and in a generic function |
+| `==` of two `Vec` asks `!=` of what is in them | asks `==` | refuses a function `ne` of the program |
+| `step_by(3)` passes over two values when it is asked for the next one | does that one call earlier | refuses it with an `impl Iterator` of the program, and in a generic function |
 
 They are marked with `differs` and tested to differ, so that a release that corrects one is noticed.
 
 ## A new function
 
-For numbers, add a line to `integers.py`: the function is then made for each integer type. Everything else goes into `programs.rs`,
-with the arguments of its calls in a comment above it (`MIN`, `MAX-1` and the like stand for the edges of the type):
+For numbers, add a line to `integers.py`: the function is then made for each integer type. `few.rs` is for types whose traits are
+used little, so that Aeneas's library fills in the rest of an `impl`. Everything else goes into `programs.rs`, with the arguments of
+its calls in a comment above it (`MIN`, `MAX-1` and the like stand for the edges of the type):
 
 ```rust
 // calls: 0 | 1 | MAX
