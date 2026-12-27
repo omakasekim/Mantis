@@ -9,6 +9,8 @@ First version.
 - Specifications that a person approves and nothing else can change, checked candidates, counterexamples.
 - Backends: EVM bytecode with z3 (`evm`), Rust with Verus (`verus`), Lean 4 (`lean`), and Rust through Aeneas
   into Lean (`aeneas`).
+- What a Rust program may use of Rust's library is what has been compared with Rust: 1,417 functions, 13,400 calls
+  (`crates/mantis-aeneas/compare`).
 - `mantis init --code`: a proof about code that is there already, bytecode or Rust, and stays as it is.
 - `mantis prove`: agents that work side by side, with limits, a complete transcript, and runs that go on after a crash.
 - `mantis bundle` and `mantis recheck`: proofs that somebody else can check without trusting whoever made them.
