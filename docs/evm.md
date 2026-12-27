@@ -74,8 +74,9 @@ it meant the element afterwards, or `grew(total)` with `define grew(uint256 v) =
 value. What two people could take for two things is an error, with a line on what to write instead. So a name has one
 meaning, and `old` is of one value that lies in storage. The same goes for `uint256(x)` of a number that could be
 negative, `-a ** 2`, `1 << 8 - 1`, `a ==> b ==> c`, the balance before a call, which has the value of the call in it or
-not, a range that goes beyond the type of its variable, and a signature in `selector("...")` that is not written as
-it is hashed.
+not, a range that goes beyond the type of its variable, a signature in `selector("...")` that is not written as it is
+hashed, names that look alike, such as `total` and `tota1`, and characters that cannot be seen and make a comment look
+like a line of its own.
 
 **Products.** z3 is slow at multiplying unknown words. It is asked first with products and quotients as unknowns, of
 which some true facts are known, and exactly after that. The facts are checked for all five-bit words in the tests.

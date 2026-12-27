@@ -87,9 +87,31 @@ const SYMS: [&str; 41] = [
     "&", "|", "^", "~", "!", "<", ">", "=", "(", ")", "[", "]", "{", "}", ",", ":", ";", ".", "?", "@", "#", "'",
 ];
 
+/// Characters that cannot be seen and change how the text around them looks: they end a line for an editor, and not
+/// here, or turn the order of letters around. With them a comment could look like a promise.
+fn hides(c: char, next: Option<char>) -> bool {
+    match c {
+        '\n' | '\t' => false,
+        '\r' => next != Some('\n'),
+        '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' => true,
+        c => c.is_control(),
+    }
+}
+
 /// Splits a text into words. Positions count from `at`.
 pub fn lex(text: &str, at: Pos) -> R<Vec<(Pos, Tok)>> {
     let c: Vec<char> = text.chars().collect();
+    let mut seen = at;
+    for (i, x) in c.iter().enumerate() {
+        if hides(*x, c.get(i + 1).copied()) {
+            return Err(Diag::new(
+                seen,
+                format!("here is the character U+{:04X}, which cannot be seen", u32::from(*x)),
+            )
+            .help("take it out: with it the text can look different from what it says"));
+        }
+        seen = if *x == '\n' { Pos { line: seen.line + 1, col: 1 } } else { Pos { col: seen.col + 1, ..seen } };
+    }
     let (mut i, mut line, mut start) = (0, at.line, 0usize);
     let mut shift = at.col;
     let mut out = vec![];
@@ -1175,20 +1197,33 @@ impl Parser {
     }
 }
 
-/// What names stand for at some place.
-type Names<'f> = BTreeMap<&'f str, &'static str>;
+/// What names stand for at some place, by what they look like.
+type Names<'f> = BTreeMap<String, (&'f str, &'static str)>;
+
+/// What a name looks like in one font or the other. `tota1` beside `total` is as bad as one name with two meanings.
+fn look(n: &str) -> String {
+    n.replace(['1', 'I'], "l").replace('0', "O").replace("rn", "m").replace("vv", "w")
+}
+
+/// That the name looks like another one, if it is not the same.
+fn alike(n: &str, (other, what): (&str, &str), pos: Pos) -> Option<Diag> {
+    (n != other).then(|| Diag::new(pos, format!("`{n}` looks like `{other}`, which is {what}")))
+}
 
 /// A name has one meaning wherever it can be used. With `returns (uint256 total)` and a variable `total` in storage,
 /// `ensures total == old(total)` would speak of the result twice, be true of any code, and look like a promise.
 fn one_meaning(f: &File) -> R<()> {
     fn add<'f>(names: &mut Names<'f>, n: &'f str, what: &'static str, pos: Pos) -> R<()> {
-        match names.insert(n, what) {
+        match names.insert(look(n), (n, what)) {
             None => Ok(()),
-            Some(first) => Err(Diag::new(pos, format!("`{n}` is the name of {first} and of {what}"))
+            Some(first) => Err(alike(n, first, pos)
+                .unwrap_or_else(|| Diag::new(pos, format!("`{n}` is the name of {} and of {what}", first.1)))
                 .help("take another name for one of them; the name of an argument has no effect on the calldata")),
         }
     }
-    let mut all = Names::new();
+    // `result` is one only where no other name was given, and then it is added there.
+    let ours = RESERVED.iter().chain(&BUILTIN).filter(|w| **w != "result");
+    let mut all: Names = ours.map(|w| (look(w), (*w, "a word of the language"))).collect();
     for s in &f.slots {
         add(&mut all, &s.name, "a variable of the contract", s.pos)?;
     }
@@ -1229,12 +1264,13 @@ fn bound_once<'f>(exprs: impl IntoIterator<Item = &'f Expr>, names: &Names<'f>) 
     let mut todo: Vec<(&Expr, Rc<Names>)> = exprs.into_iter().map(|e| (e, names.clone())).collect();
     while let Some((e, names)) = todo.pop() {
         if let Kind::Quant(_, n, ..) | Kind::Sum(n, ..) = &e.kind {
-            if let Some(first) = names.get(n.as_str()) {
-                return Err(Diag::new(e.pos, format!("`{n}` is the name of {first} already"))
+            if let Some(first) = names.get(&look(n)) {
+                return Err(alike(n, *first, e.pos)
+                    .unwrap_or_else(|| Diag::new(e.pos, format!("`{n}` is the name of {} already", first.1)))
                     .help("take another name for the variable that stands for each value"));
             }
             let mut inner = Names::clone(&names);
-            inner.insert(n, "a variable that stands for each value");
+            inner.insert(look(n), (n, "a variable that stands for each value"));
             let inner = Rc::new(inner);
             // The range is not about the variable, but nothing is lost by treating it alike.
             todo.extend(e.parts().into_iter().map(|x| (x, inner.clone())));
@@ -1359,6 +1395,17 @@ mod tests {
             ("contract C\nentry e\n  ensures callvalue & 2**8 - 1 == 0", "(1 << n) - 1"),
             ("contract C\nentry e\n  ensures callvalue * 2 >> 3 == 0", "(1 << n) - 1"),
             ("contract C\nentry e\n  ensures callvalue < 010", "does not begin with 0"),
+            // These look like promises in an editor.
+            ("contract C\nentry e\n  // Nothing is lost:\r  ensures false\n", "U+000D"),
+            ("contract C\nentry e\n  // Nothing is lost:\u{2028}  ensures false\n", "U+2028"),
+            ("contract C\nentry e\n  /* \u{202e} */ ensures true", "s:3:6: here is the character U+202E"),
+            (
+                "contract C\nstorage uint256 total at 0\nstorage uint256 tota1 at 1\nentry e",
+                "`tota1` looks like `total`",
+            ),
+            ("contract C\nstorage address cal1er at 0\nentry e", "`cal1er` looks like `caller`"),
+            ("contract C\ndefine o1d(uint256 v) = v\nentry e", "`o1d` looks like `old`"),
+            ("contract C\nentry e\n  ensures forall uint8 seIf: seIf > 0", "`seIf` looks like `self`"),
         ] {
             let e = error(text);
             assert!(e.contains(want), "{e}");
