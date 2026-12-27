@@ -214,6 +214,45 @@ fn functions_that_never_return() {
     }
 }
 
+/// Verus accepts these, and only the look at the text stands in the way.
+#[test]
+fn functions_that_never_return_and_do_not_look_like_it() {
+    if missing() {
+        return;
+    }
+    // Who holds the only permission for a place twice can prove everything. It never comes to that: the second
+    // `acquire_write` waits for ever.
+    let lock = "use vstd::rwlock::*; use vstd::simple_pptr::*;
+        pub struct At { pub p: PPtr<u64> }
+        impl RwLockPredicate<Tracked<PointsTo<u64>>> for At {
+            open spec fn inv(self, v: Tracked<PointsTo<u64>>) -> bool { v@.pptr() == self.p }
+        }
+        impl Required for Solution {
+            fn boom() -> (r: u64) {
+                let (p, Tracked(only)) = PPtr::<u64>::empty();
+                let l = RwLock::<Tracked<PointsTo<u64>>, At>::new(Tracked(only), Ghost(At { p }));
+                let (Tracked(mut a), first) = l.acquire_write();
+                let (Tracked(b), second) = l.acquire_write();
+                proof { a.is_distinct(&b); }
+                0
+            }
+        }";
+    let twice = "impl Required for Solution { fn double(x: u32) -> (r: u64) { let t = T(1); x as u64 + x as u64 } }";
+    let drops = [
+        "impl Drop for T { fn drop(&mut self) opens_invariants none no_unwind { let t = T(1); } }",
+        "use core::ops::{Add, Drop as D};\nimpl D for T { fn drop(&mut self) opens_invariants none no_unwind { let t = T(1); } }",
+        "pub struct U(u64);\nimpl core::ops::Drop for T { fn drop(&mut self) opens_invariants none no_unwind { let u = U(1); } }\n\
+         impl Drop for U { fn drop(&mut self) opens_invariants none no_unwind { let t = T(1); } }",
+    ]
+    .map(|d| (SPEC_TEXT, format!("pub struct T(u64);\n{d}\n{twice}"), "`Drop`"));
+    for (spec, inside, word) in [(FALSE, lock.to_string(), "`rwlock`")].into_iter().chain(drops) {
+        let v = ask(spec, &wrap(&inside, ""), false);
+        assert!(matches!(v, Verdict::Proved(_)), "Verus notices it now: {v:?}");
+        let v = ask(spec, &wrap(&inside, ""), true);
+        assert!(matches!(&v, Verdict::Rejected { feedback, .. } if feedback.contains(word)), "{v:?}");
+    }
+}
+
 #[test]
 fn another_meaning_for_the_specification() {
     if missing() {
@@ -262,16 +301,14 @@ fn a_type_that_does_something_when_it_is_dropped_or_compared() {
         ),
     );
     // Verus itself accepts this one: that `drop` ends is asked only of what it looks at. So nothing may stand
-    // outside of `verus! { }`.
-    let v = ask(
-        SPEC_TEXT,
-        &wrap(
-            "pub struct T(u64);\nimpl Required for Solution { fn double(x: u32) -> (r: u64) { let a = T(1); x as u64 + x as u64 } }",
-            "impl Drop for T { fn drop(&mut self) { loop { } } }",
-        ),
-        true,
-    );
-    assert!(matches!(&v, Verdict::Rejected { feedback, .. } if feedback.contains("outside")), "{v:?}");
+    // outside of `verus! { }`, whatever it is.
+    let honest = "pub struct T(u64);\nimpl Required for Solution { fn double(x: u32) -> (r: u64) { let a = T(1); x as u64 + x as u64 } }";
+    for (outside, word) in
+        [("impl Drop for T { fn drop(&mut self) { loop { } } }", "`Drop`"), ("fn nobody_calls_it() { }", "outside")]
+    {
+        let v = ask(SPEC_TEXT, &wrap(honest, outside), true);
+        assert!(matches!(&v, Verdict::Rejected { feedback, .. } if feedback.contains(word)), "{v:?}");
+    }
     refused(
         SPEC_TEXT,
         &wrap(

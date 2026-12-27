@@ -47,6 +47,9 @@ fn refused_word(w: &str) -> Option<&'static str> {
         "extern" => "brings in code from elsewhere",
         "uninterp" => "names something without saying what it is",
         "static" | "thread_local" => "is state that outlives a call",
+        // Who takes the same lock twice waits for ever. vstd says of its lock only what holds after the waiting, so
+        // that such a function meets any specification.
+        "rwlock" | "RwLock" => "can wait for ever, which Verus does not notice",
         _ => return None,
     })
 }
@@ -191,6 +194,14 @@ pub fn look(path: &str, tokens: &Tokens) -> Result<(), Refusal> {
                 && !lifetime
             {
                 refused.get_or_insert(format!("{path}, line {}: `{w}` {why}; it is not allowed here", line(t)));
+            }
+            // It runs where the text does not say so. Verus does not see that a `drop` which makes a value of its own
+            // type never ends.
+            if w == "Drop" && matches!(list.get(i + 1).and_then(word).as_deref(), Some("for" | "as")) {
+                refused.get_or_insert(format!(
+                    "{path}, line {}: `Drop` is not allowed here, because Verus does not see whether what it does ends",
+                    line(t)
+                ));
             }
             // `mod x;` would read another file.
             if w == "mod" && is(list.get(i + 2), ';') {
@@ -423,6 +434,10 @@ mod tests {
             "verus! { #[derive(Hash)] struct S; }",
             "verus! { fn f( }",
             "macro_rules! a { () => { } } verus! { }",
+            "verus! { impl core::ops::Drop for S { fn drop(&mut self) { } } }",
+            "verus! { impl r#Drop for S { fn drop(&mut self) { } } }",
+            "use core::ops::Drop as D; verus! { }",
+            "use vstd::r#rwlock as l; verus! { }",
         ] {
             assert!(matches!(see(t), Err(Refusal::Refused(_))), "{t}: {:?}", see(t));
         }
