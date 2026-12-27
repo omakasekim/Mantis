@@ -29,10 +29,11 @@ fn verus() -> &'static Verus {
     V.get_or_init(|| crate::tools::find().unwrap())
 }
 
-/// Without Verus there is nothing to test here. With `MANTIS_REQUIRE_TOOLS` that is an error.
+/// Without Verus there is nothing to test here. With `MANTIS_REQUIRE_TOOLS` that is an error,
+/// and what does not work is one always.
 fn missing() -> bool {
     match crate::tools::find() {
-        Err(e) if std::env::var_os("MANTIS_REQUIRE_TOOLS").is_none() => {
+        Err(e) if e.0.contains(crate::tools::HOW_TO_GET) && std::env::var_os("MANTIS_REQUIRE_TOOLS").is_none() => {
             eprintln!("not tested: {e}");
             true
         }

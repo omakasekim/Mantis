@@ -70,6 +70,6 @@ impl Backend for VerusBackend {
         _seed: u64,
         _limits: &Limits,
     ) -> Result<Option<Counterexample>, Failure> {
-        Ok(None)
+        Err(Failure("these claims cannot be run, so nothing was tried: a specification of Verus talks about mathematical values, which have no program".into()))
     }
 }

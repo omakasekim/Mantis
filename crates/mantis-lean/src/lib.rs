@@ -19,6 +19,7 @@ use std::sync::OnceLock;
 
 use mantis_core::{Backend, Candidate, Counterexample, Failure, Limits, Task, Trusted, Verdict};
 
+pub use check::{Asked, Program, Setup};
 pub use fuzz::Searched;
 pub use options::{Options, STANDARD_AXIOMS};
 pub use probe::{At, Goal, GoalState, Place, Tried};
@@ -27,6 +28,7 @@ pub use toolchain::HOW_TO_GET;
 /// Lean is looked for when it is first needed.
 #[derive(Default)]
 pub struct LeanBackend {
+    setup: Setup,
     tools: OnceLock<Result<check::Tools, Failure>>,
 }
 
@@ -35,8 +37,12 @@ impl LeanBackend {
         LeanBackend::default()
     }
 
+    pub fn with(setup: Setup) -> LeanBackend {
+        LeanBackend { setup, ..LeanBackend::default() }
+    }
+
     fn tools(&self) -> Result<&check::Tools, Failure> {
-        self.tools.get_or_init(check::Tools::new).as_ref().map_err(Clone::clone)
+        self.tools.get_or_init(|| check::Tools::new(self.setup.clone())).as_ref().map_err(Clone::clone)
     }
 
     /// The goals in Solution.lean: at a line, or at its errors and holes.
@@ -47,7 +53,7 @@ impl LeanBackend {
         line: Option<u32>,
         limits: &Limits,
     ) -> Result<GoalState, Failure> {
-        self.tools()?.goal_state(task, candidate, line, limits)
+        self.tools()?.goal_state(task, candidate, None, line, limits)
     }
 
     /// Tries a tactic in the place of a `sorry`. The inner error is for the agent.
@@ -59,7 +65,49 @@ impl LeanBackend {
         tactic: &str,
         limits: &Limits,
     ) -> Result<Result<Tried, String>, Failure> {
-        self.tools()?.check_tactic(task, candidate, at, tactic, limits)
+        self.tools()?.check_tactic(task, candidate, None, at, tactic, limits)
+    }
+
+    /// Checks claims about a translated program. The functions `Spec.Required` asks for are those of the program:
+    /// `Solution.f` is `program.f`, and the candidate proves the claims.
+    pub fn check_program(
+        &self,
+        task: &Task,
+        candidate: &Candidate,
+        program: &Program,
+        limits: &Limits,
+    ) -> Result<Verdict, Failure> {
+        self.tools()?.check(task, candidate, Some(program), limits)
+    }
+
+    /// `goal_state` for claims about a translated program.
+    pub fn program_goal_state(
+        &self,
+        task: &Task,
+        candidate: &Candidate,
+        program: &Program,
+        line: Option<u32>,
+        limits: &Limits,
+    ) -> Result<GoalState, Failure> {
+        self.tools()?.goal_state(task, candidate, Some(program), line, limits)
+    }
+
+    /// `check_tactic` for claims about a translated program.
+    pub fn program_check_tactic(
+        &self,
+        task: &Task,
+        candidate: &Candidate,
+        program: &Program,
+        at: &At,
+        tactic: &str,
+        limits: &Limits,
+    ) -> Result<Result<Tried, String>, Failure> {
+        self.tools()?.check_tactic(task, candidate, Some(program), at, tactic, limits)
+    }
+
+    /// What `Spec.Required` asks for: names, and whether each is a claim. The inner error is about the text.
+    pub fn asked(&self, task: &Task, limits: &Limits) -> Result<Result<Vec<Asked>, String>, Failure> {
+        Ok(self.tools()?.spec(task, limits)?.map(|s| s.fields.clone()))
     }
 
     /// Like `fuzz`, but says for each claim how far it was tested.
@@ -109,7 +157,7 @@ impl Backend for LeanBackend {
     }
 
     fn check(&self, task: &Task, candidate: &Candidate, limits: &Limits) -> Result<Verdict, Failure> {
-        self.tools()?.check(task, candidate, limits)
+        self.tools()?.check(task, candidate, None, limits)
     }
 
     fn fuzz(
@@ -120,6 +168,14 @@ impl Backend for LeanBackend {
         seed: u64,
         limits: &Limits,
     ) -> Result<Option<Counterexample>, Failure> {
-        Ok(self.search(task, candidate, runs, seed, limits)?.into_iter().find_map(|s| s.fails))
+        let all = self.search(task, candidate, runs, seed, limits)?;
+        if !all.iter().any(|s| s.fails.is_some() || s.held > 0) {
+            let what = match all.iter().filter(|s| s.tested).map(|s| &*s.claim).collect::<Vec<_>>() {
+                t if t.is_empty() => "these claims cannot be run, so nothing was tried".to_string(),
+                t => format!("no input was found that meets the preconditions of {}", t.join(", ")),
+            };
+            return Err(Failure(format!("{what}. `check` says what is wrong with the candidate, if something is.")));
+        }
+        Ok(all.into_iter().find_map(|s| s.fails))
     }
 }

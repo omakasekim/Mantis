@@ -45,7 +45,8 @@ impl Toolchain {
                 }
             }
         }
-        trusted.push(library(&self.root, &self.text)?);
+        let base = self.root.join("lib/lean");
+        trusted.push(library("Lean, the library Init and Std", &self.text, &base, &["Init", "Std"])?);
         Ok(trusted)
     }
 }
@@ -88,9 +89,11 @@ fn hash_of(what: &str, version: &str, path: &Path) -> Result<Trusted, String> {
     Ok(Trusted { what: what.into(), version: version.into(), sha256: Some(sha256(&bytes)) })
 }
 
-pub fn find() -> Result<Toolchain, Failure> {
-    let root = match std::env::var_os("MANTIS_LEAN_TOOLCHAIN") {
-        Some(r) => PathBuf::from(r),
+/// The toolchain in this folder, or the one of `MANTIS_LEAN_TOOLCHAIN`, or the newest release of elan.
+pub fn find(named: Option<&Path>) -> Result<Toolchain, Failure> {
+    let named = named.map(Path::to_path_buf);
+    let root = match named.or_else(|| std::env::var_os("MANTIS_LEAN_TOOLCHAIN").map(PathBuf::from)) {
+        Some(r) => r,
         None => elan_toolchains()
             .into_iter()
             .filter_map(|p| Some((release(p.file_name()?.to_str()?)?, p)))
@@ -117,12 +120,11 @@ fn open(root: &Path) -> Result<Toolchain, String> {
     Ok(Toolchain { root, version, text })
 }
 
-/// The compiled library that proofs build on. One hash over the names and hashes of `Init` and `Std`.
-fn library(root: &Path, version: &str) -> Result<Trusted, String> {
-    let base = root.join("lib/lean");
-    let mut todo = vec![base.join("Init"), base.join("Std")];
+/// The compiled library that proofs build on. One hash over the names and hashes of the files of these modules.
+pub fn library(what: &str, version: &str, base: &Path, tops: &[&str]) -> Result<Trusted, String> {
+    let mut todo: Vec<PathBuf> = tops.iter().map(|t| base.join(t)).filter(|p| p.is_dir()).collect();
     let mut files = Vec::new();
-    for top in ["Init", "Std"] {
+    for top in tops {
         for end in ["olean", "olean.private", "olean.server"] {
             files.push(base.join(format!("{top}.{end}")));
         }
@@ -161,37 +163,76 @@ fn library(root: &Path, version: &str) -> Result<Trusted, String> {
     });
     let mut list = String::new();
     for (f, h) in files.iter().zip(hashes.into_inner().map_err(|e| e.to_string())?) {
-        list += &format!("{}  {}\n", h?, f.strip_prefix(&base).unwrap_or(f).display());
+        list += &format!("{}  {}\n", h?, f.strip_prefix(base).unwrap_or(f).display());
     }
     Ok(Trusted {
-        what: format!("Lean, the library Init and Std ({} files, hash of their hashes)", files.len()),
+        what: format!("{what} ({} files, hash of their hashes)", files.len()),
         version: version.into(),
         sha256: Some(sha256(list.as_bytes())),
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Nanoda,
+    /// It has no option that says its version; its hash and the toolchain it came with stand for it.
+    ConRon,
+}
+
 /// A kernel written in another language by other people.
 #[derive(Clone, Debug)]
 pub struct Second {
+    pub kind: Kind,
     pub program: PathBuf,
     pub trusted: Trusted,
 }
 
-/// nanoda, from `MANTIS_NANODA` or from a toolchain that brings it (4.35 and later).
-pub fn second() -> Option<Second> {
-    let named = std::env::var_os("MANTIS_NANODA").map(PathBuf::from);
-    if named.as_ref().is_some_and(|p| p.as_os_str().is_empty()) {
+impl Second {
+    pub fn name(&self) -> &'static str {
+        match self.kind {
+            Kind::Nanoda => "nanoda",
+            Kind::ConRon => "con-ron",
+        }
+    }
+}
+
+/// nanoda from `MANTIS_NANODA`, or what the toolchain brings itself. Toolchains before 4.35 bring none, and any later
+/// nanoda can read what they write. `format` is the version of the text.
+pub fn second(lean: &Toolchain, format: &str) -> Option<Second> {
+    if let Some(p) = std::env::var_os("MANTIS_NANODA") {
+        return if p.is_empty() { None } else { nanoda(Path::new(&p)) };
+    }
+    let own = lean.root.join("bin");
+    if let Some(s) = nanoda(&own.join("nanoda_bin")).or_else(|| con_ron(&own.join("con-ron"), lean)) {
+        return Some(s);
+    }
+    if format != "3.1.0" {
         return None;
     }
-    let program = named
-        .or_else(|| elan_toolchains().into_iter().rev().map(|t| t.join("bin/nanoda_bin")).find(|p| p.is_file()))?;
-    let program = program.canonicalize().ok()?;
-    let mut job = mantis_run::Job::new(&program, program.parent()?).arg("--help");
+    elan_toolchains().into_iter().rev().find_map(|t| nanoda(&t.join("bin/nanoda_bin")))
+}
+
+fn help(program: &Path) -> Option<String> {
+    let mut job = mantis_run::Job::new(program, program.parent()?).arg("--help");
     job.time = std::time::Duration::from_secs(20);
-    let text = String::from_utf8_lossy(&mantis_run::run(&job).ok()?.stdout).into_owned();
-    let version = text.lines().next().filter(|l| l.starts_with("nanoda"))?.trim().to_string();
+    Some(String::from_utf8_lossy(&mantis_run::run(&job).ok()?.stdout).into_owned())
+}
+
+fn nanoda(program: &Path) -> Option<Second> {
+    let program = program.canonicalize().ok()?;
+    let version = help(&program)?.lines().next().filter(|l| l.starts_with("nanoda"))?.trim().to_string();
     let trusted = hash_of("nanoda, a second kernel in Rust, asked beside the first", &version, &program).ok()?;
-    Some(Second { program, trusted })
+    Some(Second { kind: Kind::Nanoda, program, trusted })
+}
+
+fn con_ron(program: &Path, lean: &Toolchain) -> Option<Second> {
+    let program = program.canonicalize().ok()?;
+    if !help(&program)?.contains("FILE.ndjson") {
+        return None;
+    }
+    let version = format!("as it came with Lean {}", lean.version());
+    let trusted = hash_of("con-ron, a second kernel, asked beside the first", &version, &program).ok()?;
+    Some(Second { kind: Kind::ConRon, program, trusted })
 }
 
 #[cfg(test)]

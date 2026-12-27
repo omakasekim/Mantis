@@ -1,0 +1,1 @@
+Montgomery reduction with 32-bit words, as signature schemes use it: x / 2^32 modulo an odd number, without a division.

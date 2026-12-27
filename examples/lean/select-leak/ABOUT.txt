@@ -1,0 +1,1 @@
+A selection that does not show the secret: the addresses and branches of the program are the same for every secret.

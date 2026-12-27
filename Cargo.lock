@@ -1533,6 +1533,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mantis-aeneas"
+version = "0.1.0"
+dependencies = [
+ "mantis-core",
+ "mantis-lean",
+ "mantis-run",
+ "proc-macro2",
+ "tempfile",
+]
+
+[[package]]
 name = "mantis-core"
 version = "0.1.0"
 dependencies = [

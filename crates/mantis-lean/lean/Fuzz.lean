@@ -28,13 +28,15 @@ set_option linter.checkUnivs false
 
 def words (bits : Nat) : Gen Nat := do
   let top := 2 ^ bits
-  match ← below 8 with
+  match ← below 10 with
   | 0 => return 0
   | 1 => return 1 % top
   | 2 => return top - 1
   | 3 => return top / 2
   | 4 => return (top / 2 - 1)
   | 5 | 6 => return (← below (min top (← size).succ))
+  -- Any number of bits, for claims about numbers up to a bound.
+  | 7 | 8 => return (← below (2 ^ ((← below bits) + 1)))
   | _ => below top
 
 instance : Sample Nat where

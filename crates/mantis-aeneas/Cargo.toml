@@ -1,0 +1,20 @@
+[package]
+name = "mantis-aeneas"
+description = "Proofs in Lean about Rust as it is written, through the translator Aeneas"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mantis-core = { path = "../mantis-core" }
+mantis-lean = { path = "../mantis-lean" }
+mantis-run = { path = "../mantis-run" }
+proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
+tempfile = "3"

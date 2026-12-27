@@ -12,9 +12,11 @@ use serde::Deserialize;
 use crate::messages::{self, Message};
 use crate::options::Options;
 use crate::text::{self, Modules, Refusal};
-use crate::toolchain::{self, Second, Toolchain};
+use crate::toolchain::{self, Kind, Second, Toolchain};
 
 const GATE: &str = include_str!("../lean/Gate.lean");
+/// What differs between versions of Lean. The first that compiles is the right one.
+const SHIMS: [&str; 2] = [include_str!("../lean/ShimNew.lean"), include_str!("../lean/ShimOld.lean")];
 const MAIN: &str = include_str!("../lean/Main.lean");
 const OWN: [(&str, &str); 6] = [
     ("Gate.lean", GATE),
@@ -39,13 +41,36 @@ pub fn write(path: &Path, text: &str) -> Result<(), Failure> {
     std::fs::write(path, text).map_err(io(path))
 }
 
+/// Where Lean and compiled libraries are, if not where the environment says, and what every task may use.
+#[derive(Clone, Debug, Default)]
+pub struct Setup {
+    /// The folder of a toolchain.
+    pub toolchain: Option<PathBuf>,
+    /// Folders with compiled modules, beside those of `MANTIS_LEAN_PATH`.
+    pub libraries: Vec<PathBuf>,
+    /// Allowed beside what `lean.json` allows.
+    pub options: Options,
+}
+
+/// Lean text that a translator made from a program of the candidate. The candidate's own Lean files come after it
+/// and cannot change it.
+#[derive(Clone, Debug)]
+pub struct Program {
+    /// The module `Program`. Its declarations stand in the namespace `program`.
+    pub lean: String,
+    /// What it was made from and by, for the evidence.
+    pub origin: BTreeMap<String, String>,
+}
+
 /// Lean with the programs of Mantis, compiled once for the life of this object.
 pub struct Tools {
+    setup: Setup,
     pub lean: Toolchain,
     pub second: Option<Second>,
     folder: tempfile::TempDir,
-    /// The compiled judge and its hash.
-    gate: Option<(PathBuf, String)>,
+    /// The compiled judge and its hashes.
+    gate: Vec<(PathBuf, String)>,
+    shim: &'static str,
     probe: OnceLock<Result<(PathBuf, String), Failure>>,
     fuzz: OnceLock<Result<(PathBuf, String), Failure>>,
     trusted: OnceLock<Result<Vec<Trusted>, String>>,
@@ -53,15 +78,41 @@ pub struct Tools {
 }
 
 /// A specification that Lean has accepted.
+#[derive(Clone)]
 pub struct Spec {
     pub options: Options,
-    pub modules: Modules,
-    /// Where its modules are compiled.
-    pub compiled: PathBuf,
+    pub modules: Arc<Modules>,
+    /// Where its modules are compiled, and those made from a program.
+    pub compiled: Vec<PathBuf>,
     /// The text for the judge. It is kept here, where no candidate can reach it.
-    export: Vec<u8>,
-    pub fields: Vec<String>,
+    export: Arc<Vec<u8>>,
+    pub fields: Vec<Asked>,
     pub messages: Vec<Message>,
+    program: Option<Given>,
+}
+
+/// What came out of a translator, after the specification and before the candidate.
+#[derive(Clone)]
+struct Given {
+    modules: Arc<Modules>,
+    /// Paths and texts.
+    files: BTreeMap<String, String>,
+    origin: BTreeMap<String, String>,
+    export: Arc<Vec<u8>>,
+}
+
+/// A field of `Spec.Required`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Asked {
+    pub name: String,
+    /// A claim, not a function or a type.
+    pub proof: bool,
+}
+
+impl Spec {
+    pub fn see(&self) -> Vec<&Path> {
+        self.compiled.iter().map(|p| &**p).collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -112,22 +163,27 @@ pub fn rejected(name: &str, why: &str, feedback: impl Into<String>) -> Stop {
     }))
 }
 
-fn library_folders() -> Vec<PathBuf> {
-    std::env::var_os("MANTIS_LEAN_PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default()
+pub fn see<'a>(first: &'a Path, spec: &'a Spec) -> Vec<&'a Path> {
+    std::iter::once(first).chain(spec.compiled.iter().map(|p| &**p)).collect()
 }
 
 impl Tools {
-    pub fn new() -> Result<Tools, Failure> {
-        let lean = toolchain::find()?;
+    pub fn new(mut setup: Setup) -> Result<Tools, Failure> {
+        let lean = toolchain::find(setup.toolchain.as_deref())?;
+        if let Some(p) = std::env::var_os("MANTIS_LEAN_PATH") {
+            setup.libraries.extend(std::env::split_paths(&p).filter(|p| !p.as_os_str().is_empty()));
+        }
         let folder = tempfile::Builder::new()
             .prefix("mantis-lean-")
             .tempdir()
             .map_err(|e| Failure(format!("no folder for temporary files: {e}")))?;
         let mut tools = Tools {
+            setup,
             lean,
-            second: toolchain::second(),
+            second: None,
             folder,
-            gate: None,
+            gate: Vec::new(),
+            shim: "",
             probe: OnceLock::new(),
             fuzz: OnceLock::new(),
             trusted: OnceLock::new(),
@@ -137,8 +193,18 @@ impl Tools {
         for (name, text) in OWN {
             write(&dir.join(name), text)?;
         }
+        for text in SHIMS {
+            write(&dir.join("Shim.lean"), text)?;
+            tools.shim = text;
+            if let Ok(shim) = tools.compile_own("Shim") {
+                tools.gate.push(shim);
+                break;
+            }
+        }
         let gate = tools.compile_own("Gate")?;
-        tools.gate = Some(gate);
+        tools.gate.push(gate);
+        let format = tools.shim.split("def format := \"").nth(1).and_then(|s| s.split('"').next()).unwrap_or_default();
+        tools.second = toolchain::second(&tools.lean, format);
         Ok(tools)
     }
 
@@ -177,10 +243,10 @@ impl Tools {
 
     /// Whether somebody has changed the compiled programs since.
     fn untouched(&self) -> Result<(), Failure> {
-        if let Some((path, hash)) = &self.gate
-            && sha256(&std::fs::read(path).map_err(io(path))?) != *hash
-        {
-            return Err(Failure(format!("{} was changed from outside while Mantis ran", path.display())));
+        for (path, hash) in &self.gate {
+            if sha256(&std::fs::read(path).map_err(io(path))?) != *hash {
+                return Err(Failure(format!("{} was changed from outside while Mantis ran", path.display())));
+            }
         }
         Ok(())
     }
@@ -189,10 +255,16 @@ impl Tools {
         self.trusted
             .get_or_init(|| {
                 let mut all = self.lean.trusted()?;
+                for dir in &self.setup.libraries {
+                    let tops = tops(dir);
+                    let tops: Vec<&str> = tops.iter().map(|s| &**s).collect();
+                    let what = format!("the compiled library {}", tops.join(", "));
+                    all.push(toolchain::library(&what, "as found", dir, &tops)?);
+                }
                 all.push(Trusted {
-                    what: "Mantis, the program Gate.lean that gives the kernel what it checks".into(),
+                    what: "Mantis, the programs Shim.lean and Gate.lean that give the kernel what it checks".into(),
                     version: env!("CARGO_PKG_VERSION").into(),
-                    sha256: Some(sha256(GATE.as_bytes())),
+                    sha256: Some(sha256(format!("{}{GATE}", self.shim).as_bytes())),
                 });
                 all.extend(self.second.iter().map(|s| s.trusted.clone()));
                 Ok(all)
@@ -204,7 +276,7 @@ impl Tools {
     /// A run of Lean that sees the toolchain and these folders of compiled modules.
     pub fn job(&self, cwd: &Path, path: &[&Path]) -> Job {
         let mut job = Job::new(self.lean.lean(), cwd);
-        let libraries = library_folders();
+        let libraries = &self.setup.libraries;
         let all: Vec<PathBuf> = path.iter().map(|p| p.to_path_buf()).chain(libraries.iter().cloned()).collect();
         job.env.push(("LEAN_PATH".into(), std::env::join_paths(&all).unwrap_or_default()));
         // Without it Lean starts itself to ask where it lives.
@@ -286,10 +358,13 @@ impl Tools {
         if let Some(s) = self.specs.lock().ok().and_then(|m| m.get(&key).cloned()) {
             return Ok(Ok(s));
         }
-        let options = match Options::of(task) {
+        let mut options = match Options::of(task) {
             Ok(o) => o,
             Err(e) => return Ok(Err(e)),
         };
+        options.imports.extend(self.setup.options.imports.iter().cloned());
+        options.axioms.extend(self.setup.options.axioms.iter().cloned());
+        options.noncomputable |= self.setup.options.noncomputable;
         let mut files = BTreeMap::new();
         for (path, content) in &task.spec {
             if path == crate::options::FILE {
@@ -332,12 +407,20 @@ impl Tools {
             return Err(Failure(self.broke("the export of the specification", &job, &done)));
         }
         let export = done.stdout;
-        let input = [&self.rules(&options, &modules, None)[..], &export].concat();
+        let input = [&self.rules(&options, &[&modules])[..], &export].concat();
         let fields = match self.ask(&["judge-spec"], input, None, limits)? {
             Answer::Accepted { fields } => serde_json::from_value(fields).map_err(|e| Failure(e.to_string()))?,
             Answer::Forbidden { what } | Answer::Failed { what } | Answer::Broken { what } => return Ok(Err(what)),
         };
-        let spec = Arc::new(Spec { options, modules, compiled, export, fields, messages });
+        let spec = Arc::new(Spec {
+            options,
+            modules: Arc::new(modules),
+            compiled: vec![compiled],
+            export: Arc::new(export),
+            fields,
+            messages,
+            program: None,
+        });
         if let Ok(mut m) = self.specs.lock() {
             m.insert(key, spec.clone());
         }
@@ -349,10 +432,11 @@ impl Tools {
         format!("{what} did not work: {} {}", done.stopped(job).unwrap_or_default(), messages::cut(&e, 1500))
     }
 
-    fn rules(&self, options: &Options, spec: &Modules, candidate: Option<&Modules>) -> Vec<u8> {
+    fn rules(&self, options: &Options, parts: &[&Modules]) -> Vec<u8> {
         let mut imports: BTreeSet<&str> = ["Init"].into();
-        for m in [Some(spec), candidate].into_iter().flatten() {
-            imports.extend(m.outside.iter().map(|s| &**s).filter(|s| *s != "Spec" && !s.starts_with("Spec.")));
+        for m in parts {
+            let own = |s: &str| ["Spec", "Program"].contains(&s.split('.').next().unwrap_or_default());
+            imports.extend(m.outside.iter().map(|s| &**s).filter(|s| !own(s)));
         }
         let j = serde_json::json!({
             "axioms": options.all_axioms(), "noncomputable": options.noncomputable, "imports": imports });
@@ -382,16 +466,96 @@ impl Tools {
         serde_json::from_slice(&done.stdout).map_err(|e| Failure(format!("the judge gave no clear answer: {e}")))
     }
 
-    pub fn check(&self, task: &Task, candidate: &Candidate, limits: &Limits) -> Result<Verdict, Failure> {
-        self.check_with(task, candidate, limits, true)
+    pub fn check(
+        &self,
+        task: &Task,
+        candidate: &Candidate,
+        program: Option<&Program>,
+        limits: &Limits,
+    ) -> Result<Verdict, Failure> {
+        self.check_with(task, candidate, program, limits, true)
     }
 
-    fn check_with(&self, task: &Task, candidate: &Candidate, limits: &Limits, look: bool) -> Result<Verdict, Failure> {
-        match self.steps(task, candidate, limits, look) {
+    fn check_with(
+        &self,
+        task: &Task,
+        candidate: &Candidate,
+        program: Option<&Program>,
+        limits: &Limits,
+        look: bool,
+    ) -> Result<Verdict, Failure> {
+        match self.steps(task, candidate, program, limits, look) {
             Ok(p) => Ok(Verdict::Proved(p)),
             Err(Stop::No(v)) => Ok(*v),
             Err(Stop::Broken(f)) => Err(f),
         }
+    }
+
+    /// The specification, and after it the translated program with its functions under the names that are asked for.
+    pub fn with_program(&self, spec: &Spec, program: &Program, limits: &Limits) -> Result<Spec, Stop> {
+        let mut names = "import Program\n\nnoncomputable section\n\n".to_string();
+        for f in spec.fields.iter().filter(|f| !f.proof) {
+            names += &format!("def Solution.{0} := @program.{0}\n", f.name);
+        }
+        let files: BTreeMap<String, String> =
+            [("Program.lean".to_string(), program.lean.clone()), ("Program/Names.lean".to_string(), names)].into();
+        // `Names` stands above `Program`, so the order is given here and not found.
+        let outside = text::imports("Program.lean", &text::without_comments(&program.lean))
+            .map_err(|e| Failure(format!("the translated program is not as expected: {e}")))?;
+        if let Some(m) = outside.iter().find(|m| !spec.options.may_import(m)) {
+            return Err(Failure(format!("the translated program imports {m}, which is not expected")).into());
+        }
+        let modules = Modules {
+            order: vec![
+                ("Program".into(), "Program.lean".into()),
+                ("Program.Names".into(), "Program/Names.lean".into()),
+            ],
+            outside: outside.into_iter().collect(),
+        };
+        let dir = tempfile::Builder::new()
+            .prefix("program-")
+            .tempdir_in(&limits.work)
+            .map_err(|e| Failure(format!("{}: {e}", limits.work.display())))?
+            .keep();
+        let (source, compiled) = (dir.join("from"), dir.join("to"));
+        for (path, content) in &files {
+            write(&source.join(path), content)?;
+        }
+        if let Err((m, why)) = self.compile(&source, &compiled, &spec.see(), &modules, limits)? {
+            let mut text = messages::errors(&m, &why, 4000);
+            if m.iter().any(|m| m.is_error() && m.path == "Program/Names.lean") {
+                let names: Vec<&str> = spec.fields.iter().filter(|f| !f.proof).map(|f| &*f.name).collect();
+                text += &format!("\nThe program has to define: {}.", names.join(", "));
+            }
+            return Err(rejected("Lean accepts the translated program", "there are errors", text));
+        }
+        let job = self.program("Main.lean", &[&compiled], &["export", "Program.Names", "Program"], limits);
+        let done = self.start(&job)?;
+        if !done.ok() {
+            return Err(Failure(self.broke("the export of the translated program", &job, &done)).into());
+        }
+        let opened = opened(&program.lean);
+        let mut args = vec!["clash", "Program", "program"];
+        args.extend(opened.iter().map(|s| &**s));
+        let job = self.program("Main.lean", &[&compiled], &args, limits);
+        let clash = self.start(&job)?;
+        if !clash.ok() {
+            return Err(Failure(self.broke("the look for names that hide others", &job, &clash)).into());
+        }
+        let clash = String::from_utf8_lossy(&clash.stdout).trim().to_string();
+        if !clash.is_empty() {
+            let why = format!("{clash} The translation would mean something else than the program. Rename it.");
+            return Err(rejected("the names in the program", "one of them hides another", why));
+        }
+        let mut with = spec.clone();
+        with.compiled.push(compiled);
+        with.program = Some(Given {
+            modules: Arc::new(modules),
+            files,
+            origin: program.origin.clone(),
+            export: Arc::new(done.stdout),
+        });
+        Ok(with)
     }
 
     /// The candidate as Lean is to see it: looked at, without comments, in order.
@@ -415,7 +579,8 @@ impl Tools {
                     format!("{path}: this path is not allowed"),
                 ));
             }
-            if path == "Spec.lean" || path.starts_with("Spec/") || path == crate::options::FILE {
+            let ours = ["Spec.lean", "Program.lean", crate::options::FILE].contains(&&**path);
+            if ours || path.starts_with("Spec/") || path.starts_with("Program/") {
                 return Err(Stop::No(Box::new(Verdict::Forbidden {
                     what: format!("the candidate brings its own {path}"),
                 })));
@@ -431,7 +596,8 @@ impl Tools {
         let modules =
             text::modules("Solution", &files).map_err(|e| rejected("the files", "they do not fit together", e))?;
         for m in &modules.outside {
-            if spec.modules.order.iter().any(|(s, _)| s == m) || spec.options.may_import(m) || !look {
+            let given = spec.program.iter().flat_map(|p| &p.modules.order);
+            if spec.modules.order.iter().chain(given).any(|(s, _)| s == m) || spec.options.may_import(m) || !look {
                 continue;
             }
             let why = format!("`import {m}` is not allowed. A candidate may import Spec, Init, Std and its own files.");
@@ -440,8 +606,19 @@ impl Tools {
         Ok((files, modules))
     }
 
-    fn steps(&self, task: &Task, candidate: &Candidate, limits: &Limits, look: bool) -> Result<Proof, Stop> {
-        let spec = self.spec(task, limits)?.map_err(|e| Failure(format!("the specification is not usable: {e}")))?;
+    fn steps(
+        &self,
+        task: &Task,
+        candidate: &Candidate,
+        program: Option<&Program>,
+        limits: &Limits,
+        look: bool,
+    ) -> Result<Proof, Stop> {
+        let mut spec =
+            self.spec(task, limits)?.map_err(|e| Failure(format!("the specification is not usable: {e}")))?;
+        if let Some(p) = program {
+            spec = Arc::new(self.with_program(&spec, p, limits)?);
+        }
         let (files, modules) = self.prepare_with(&spec, candidate, look)?;
         let work = &limits.work;
         let (source, compiled, full) = (work.join("candidate"), work.join("compiled"), work.join("kernel"));
@@ -454,7 +631,7 @@ impl Tools {
         for (path, content) in &files {
             write(&source.join(path), content)?;
         }
-        let messages = match self.compile(&source, &compiled, &[&spec.compiled], &modules, limits)? {
+        let messages = match self.compile(&source, &compiled, &spec.see(), &modules, limits)? {
             Ok(m) => m,
             Err((m, why)) => {
                 let mut text = messages::errors(&m, &why, 5000);
@@ -472,10 +649,10 @@ impl Tools {
             return Err(rejected("the proof is complete", "it has a `sorry`", text));
         }
 
-        let wanted: Vec<String> = spec.fields.iter().map(|f| format!("Solution.{f}")).collect();
+        let wanted: Vec<String> = spec.fields.iter().map(|f| format!("Solution.{}", f.name)).collect();
         let mut args = vec!["export", "Solution", "Solution"];
         args.extend(wanted.iter().map(|w| &**w));
-        let job = self.program("Main.lean", &[&compiled, &spec.compiled], &args, limits);
+        let job = self.program("Main.lean", &see(&compiled, &spec), &args, limits);
         let done = self.start(&job)?;
         if !done.ok() {
             let why = done.stopped(&job).unwrap_or_else(|| messages::cut(&String::from_utf8_lossy(&done.stderr), 800));
@@ -486,9 +663,16 @@ impl Tools {
             ));
         }
 
-        let mut input = self.rules(&spec.options, &spec.modules, Some(&modules));
-        input.extend(&spec.export);
+        let mut parts = vec![&*spec.modules];
+        parts.extend(spec.program.iter().map(|p| &*p.modules));
+        parts.push(&modules);
+        let mut input = self.rules(&spec.options, &parts);
+        input.extend(&*spec.export);
         input.extend(b"---\n");
+        if let Some(p) = &spec.program {
+            input.extend(&*p.export);
+            input.extend(b"---\n");
+        }
         input.extend(&done.stdout);
         let export = full.join("solution.export");
         let path = export.to_str().ok_or_else(|| Failure("the work folder has a name that is not text".into()))?;
@@ -503,7 +687,7 @@ impl Tools {
             Answer::Broken { what } => return Err(rejected("the export of the proof", "it is damaged", what)),
         };
         // The judge names what it has checked; this is only against a mistake of ours.
-        if shown.iter().map(|s| &s.name).ne(&spec.fields) {
+        if shown.iter().map(|s| &s.name).ne(spec.fields.iter().map(|f| &f.name)) {
             return Err(Failure("the judge did not check what the specification asks for".into()).into());
         }
 
@@ -522,6 +706,11 @@ impl Tools {
         let mut evidence: BTreeMap<String, String> =
             task.spec.iter().map(|(p, t)| (format!("spec/{p}"), t.clone())).collect();
         evidence.extend(candidate.files.iter().map(|(p, t)| (format!("candidate/{p}"), t.clone())));
+        if let Some(p) = &spec.program {
+            evidence.extend(p.files.iter().map(|(p, t)| (format!("program/{p}"), t.clone())));
+            evidence.extend(p.origin.clone());
+        }
+        evidence.insert("gate/Shim.lean".into(), self.shim.into());
         evidence.insert("gate/Gate.lean".into(), GATE.into());
         evidence.insert("gate/Main.lean".into(), MAIN.into());
         evidence.insert("recheck.sh".into(), self.recheck(&spec, &modules, &wanted));
@@ -544,27 +733,39 @@ impl Tools {
         spec: &Spec,
         limits: &Limits,
     ) -> Result<Obligation, Stop> {
-        let config = dir.join("nanoda.json");
-        let j = serde_json::json!({
-            "export_file_path": export, "permitted_axioms": spec.options.all_axioms(),
-            "unpermitted_axiom_hard_error": true, "nat_extension": true, "string_extension": true,
-            "num_threads": 2, "pp_declars": ["Mantis.solution"], "pp_to_stdout": true });
-        write(&config, &j.to_string())?;
         let mut job = self.limited(Job::new(&second.program, dir), limits);
-        job.args = vec![config.into()];
         job.read = vec![dir.to_path_buf()];
+        match second.kind {
+            Kind::Nanoda => {
+                let config = dir.join("nanoda.json");
+                let j = serde_json::json!({
+                    "export_file_path": export, "permitted_axioms": spec.options.all_axioms(),
+                    "unpermitted_axiom_hard_error": true, "nat_extension": true, "string_extension": true,
+                    "num_threads": 2, "pp_declars": ["Mantis.solution"], "pp_to_stdout": true });
+                write(&config, &j.to_string())?;
+                job.args = vec![config.into()];
+            }
+            Kind::ConRon => job.args = vec!["--jobs=2".into(), export.into()],
+        }
         let done = self.start(&job)?;
         let said = String::from_utf8_lossy(&done.stdout).into_owned();
-        if done.ok() && said.contains("Mantis.solution : Spec.Required") {
+        // con-ron names no declaration, but its file was written by the judge and ends with the claim.
+        let seen = match second.kind {
+            Kind::Nanoda => said.contains("Mantis.solution : Spec.Required"),
+            Kind::ConRon => true,
+        };
+        let name = second.name();
+        if done.ok() && seen {
             return Ok(Obligation {
-                name: "a second kernel (nanoda) accepts all of it, the library too".into(),
+                name: format!("a second kernel ({name}) accepts all of it, the library too"),
                 outcome: Outcome::Proved,
                 millis: done.millis,
             });
         }
-        let why = done.stopped(&job).unwrap_or_else(|| messages::cut(&String::from_utf8_lossy(&done.stderr), 1000));
+        let why =
+            done.stopped(&job).unwrap_or_else(|| messages::cut(&(said + &String::from_utf8_lossy(&done.stderr)), 1000));
         Err(rejected(
-            "a second kernel (nanoda) accepts it too",
+            &format!("a second kernel ({name}) accepts it too"),
             "it does not",
             format!(
                 "The kernel of Lean accepts the proof, but the second kernel does not, so it does not count: {why}"
@@ -583,7 +784,9 @@ impl Tools {
             "Nothing is said about running time, memory or side channels, unless Spec.Required speaks of them.".into(),
         ];
         if self.second.is_none() {
-            a.push("Only the kernel of Lean has checked the proof: no second kernel (nanoda) was found.".into());
+            a.push(
+                "Only the kernel of Lean has checked the proof: no second kernel (nanoda or con-ron) was found.".into(),
+            );
         }
         if let Containment::None(why) = containment() {
             a.push(format!(
@@ -611,13 +814,14 @@ impl Tools {
     /// A script that needs only Lean. It is written for a person to read.
     fn recheck(&self, spec: &Spec, modules: &Modules, wanted: &[String]) -> String {
         let mut s = format!(
-            "#!/bin/sh\n# Checks the proof again with Lean {} and nothing of Mantis but gate/Gate.lean.\n\
+            "#!/bin/sh\n# Checks the proof again with Lean {} and nothing of Mantis but gate/.\n\
              # Compiling candidate/ runs code of its author. Do it where that does no harm.\n\
              # LEAN names the program; it must not be the one of elan if that would load another version.\n\
              set -eu\ncd \"$(dirname \"$0\")\"\nLEAN=\"${{LEAN:-lean}}\"\nout=\"$(mktemp -d)\"\n\
-             trap 'rm -rf \"$out\"' EXIT\nmkdir \"$out/g\" \"$out/s\" \"$out/c\"\n\
+             trap 'rm -rf \"$out\"' EXIT\nmkdir \"$out/g\" \"$out/s\" \"$out/p\" \"$out/c\"\n\
              more=\"${{MANTIS_LEAN_PATH:-}}\"\n\
-             (cd gate && \"$LEAN\" -o \"$out/g/Gate.olean\" Gate.lean)\n",
+             (cd gate && \"$LEAN\" -o \"$out/g/Shim.olean\" Shim.lean)\n\
+             (cd gate && LEAN_PATH=\"$out/g\" \"$LEAN\" -o \"$out/g/Gate.olean\" Gate.lean)\n",
             self.lean.version()
         );
         let mut build = |dir: &str, to: &str, path: &str, option: &str, m: &Modules| {
@@ -632,23 +836,56 @@ impl Tools {
             }
         };
         build("spec", "s", "$out/s", "-DautoImplicit=false ", &spec.modules);
-        build("candidate", "c", "$out/c:$out/s", "", modules);
+        if let Some(p) = &spec.program {
+            build("program", "p", "$out/p", "", &p.modules);
+        }
+        build("candidate", "c", "$out/c:$out/p:$out/s", "", modules);
         s += "LEAN_PATH=\"$out/g:$out/s:$more\" \"$LEAN\" --run gate/Main.lean export Spec Spec > \"$out/spec\"\n";
         s += &format!(
-            "LEAN_PATH=\"$out/g:$out/c:$out/s:$more\" \"$LEAN\" --run gate/Main.lean export Solution Solution \\\n    {} > \"$out/candidate\"\n",
+            "LEAN_PATH=\"$out/g:$out/c:$out/p:$out/s:$more\" \"$LEAN\" --run gate/Main.lean export Solution Solution \\\n    {} > \"$out/candidate\"\n",
             wanted.iter().map(|w| format!("'{}'", w.replace('\'', "'\\''"))).collect::<Vec<_>>().join(" \\\n    ")
         );
-        let rules = String::from_utf8_lossy(&self.rules(&spec.options, &spec.modules, Some(modules)))
-            .trim()
-            .replace('\'', "'\\''");
+        let mut parts = vec![&*spec.modules];
+        let mut program = "";
+        if let Some(p) = &spec.program {
+            s += "LEAN_PATH=\"$out/g:$out/p:$more\" \"$LEAN\" --run gate/Main.lean export Program.Names Program > \"$out/program\"\n";
+            parts.push(&p.modules);
+            program = "cat \"$out/program\"; echo ---; ";
+        }
+        parts.push(modules);
+        let rules = String::from_utf8_lossy(&self.rules(&spec.options, &parts)).trim().replace('\'', "'\\''");
         s += &format!(
-            "answer=\"$( (printf '%s\\n' '{rules}'; cat \"$out/spec\"; echo ---; cat \"$out/candidate\") |\n    \
+            "answer=\"$( (printf '%s\\n' '{rules}'; cat \"$out/spec\"; echo ---; {program}cat \"$out/candidate\") |\n    \
              LEAN_PATH=\"$out/g:$more\" \"$LEAN\" --run gate/Main.lean judge)\"\n\
              echo \"$answer\"\ncase \"$answer\" in *'\"result\":\"accepted\"'*) echo 'The proof holds.';; \
              *) echo 'The proof does not hold.'; exit 1;; esac\n"
         );
         s
     }
+}
+
+/// The modules at the top of a folder with compiled files.
+fn tops(dir: &Path) -> Vec<String> {
+    let Ok(d) = std::fs::read_dir(dir) else { return Vec::new() };
+    let names = d.filter_map(|e| {
+        let e = e.ok()?;
+        let name = e.file_name().into_string().ok()?;
+        if e.path().is_dir() { Some(name) } else { name.strip_suffix(".olean").map(String::from) }
+    });
+    names.collect::<BTreeSet<String>>().into_iter().collect()
+}
+
+/// The namespaces that a translated program opens, with those that are reached through one before.
+fn opened(lean: &str) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for l in lean.lines().filter_map(|l| l.strip_prefix("open ")) {
+        for name in l.split_whitespace() {
+            let below: Vec<String> = all.iter().map(|o| format!("{o}.{name}")).collect();
+            all.push(name.into());
+            all.extend(below);
+        }
+    }
+    all
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@ use std::path::Path;
 use mantis_core::{Candidate, Failure, Limits, Task};
 use serde::{Deserialize, Serialize};
 
-use crate::check::{Spec, Stop, Tools, write};
+use crate::check::{Program, Spec, Stop, Tools, write};
 use crate::messages::{self, Message};
 use crate::text::{self, Modules};
 
@@ -150,7 +150,7 @@ impl Tools {
         let module = text::module_of(file).unwrap_or_else(|| "Solution".into());
         let mut all = vec![path, &*module];
         all.extend(args);
-        let mut job = self.program("ProbeMain.lean", &[compiled, &spec.compiled], &all, limits);
+        let mut job = self.program("ProbeMain.lean", &super::check::see(compiled, spec), &all, limits);
         job.read.push(source.to_path_buf());
         let done = self.start(&job)?;
         if !done.ok() {
@@ -209,6 +209,20 @@ impl Tools {
         String::new()
     }
 
+    fn after_program(
+        &self,
+        spec: &Spec,
+        program: Option<&Program>,
+        limits: &Limits,
+    ) -> Result<Result<Spec, String>, Failure> {
+        match program.map(|p| self.with_program(spec, p, limits)) {
+            None => Ok(Ok(spec.clone())),
+            Some(Ok(s)) => Ok(Ok(s)),
+            Some(Err(Stop::Broken(f))) => Err(f),
+            Some(Err(Stop::No(v))) => Ok(Err(why(&v))),
+        }
+    }
+
     /// Lays the files down for the probe and compiles all but Solution.lean.
     fn lay_down(&self, spec: &Spec, candidate: &Candidate, limits: &Limits) -> Result<Result<Laid, String>, Failure> {
         let (files, modules) = match self.prepare(spec, candidate) {
@@ -227,7 +241,7 @@ impl Tools {
         }
         let mut before = Modules { order: modules.order, outside: modules.outside };
         before.order.retain(|(m, _)| m != "Solution");
-        if let Err((m, w)) = self.compile(&source, &compiled, &[&spec.compiled], &before, limits)? {
+        if let Err((m, w)) = self.compile(&source, &compiled, &spec.see(), &before, limits)? {
             return Ok(Err(messages::errors(&m, &w, 4000)));
         }
         Ok(Ok(Laid { folder, files }))
@@ -238,6 +252,7 @@ impl Tools {
         &self,
         task: &Task,
         candidate: &Candidate,
+        program: Option<&Program>,
         line: Option<u32>,
         limits: &Limits,
     ) -> Result<GoalState, Failure> {
@@ -245,6 +260,10 @@ impl Tools {
         let spec = match self.spec(task, limits)? {
             Ok(s) => s,
             Err(e) => return note(format!("The specification is not usable: {e}")),
+        };
+        let spec = match self.after_program(&spec, program, limits)? {
+            Ok(s) => s,
+            Err(e) => return note(e),
         };
         let laid = match self.lay_down(&spec, candidate, limits)? {
             Ok(l) => l,
@@ -275,6 +294,7 @@ impl Tools {
         &self,
         task: &Task,
         candidate: &Candidate,
+        program: Option<&Program>,
         at: &At,
         tactic: &str,
         limits: &Limits,
@@ -282,6 +302,10 @@ impl Tools {
         let spec = match self.spec(task, limits)? {
             Ok(s) => s,
             Err(e) => return Ok(Err(format!("The specification is not usable: {e}"))),
+        };
+        let spec = match self.after_program(&spec, program, limits)? {
+            Ok(s) => s,
+            Err(e) => return Ok(Err(e)),
         };
         let tactic = text::without_comments(tactic);
         if let Err(text::Refusal::Forbidden(w) | text::Refusal::Refused(w)) = text::look("the tactic", &tactic) {

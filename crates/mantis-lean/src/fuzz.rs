@@ -59,14 +59,18 @@ impl Tools {
         }
         let mut before = Modules { order: modules.order, outside: modules.outside };
         before.order.retain(|(m, _)| m != "Solution");
-        if self.compile(&source, &compiled, &[&spec.compiled], &before, limits)?.is_err() {
+        if self.compile(&source, &compiled, &spec.see(), &before, limits)?.is_err() {
             return Ok(Vec::new());
         }
         let path = source.join("Solution.lean");
         let path = path.to_str().ok_or_else(|| Failure("the work folder has a name that is not text".into()))?;
         let (runs, seed) = (runs.clamp(1, 1_000_000).to_string(), (seed % (1 << 31)).to_string());
-        let mut job =
-            self.program("FuzzMain.lean", &[&compiled, &spec.compiled], &["search", path, &runs, &seed], limits);
+        let mut job = self.program(
+            "FuzzMain.lean",
+            &super::check::see(&compiled, &spec),
+            &["search", path, &runs, &seed],
+            limits,
+        );
         job.read.push(source.clone());
         job.output_bytes = 16 << 20;
         let done = self.start(&job)?;
@@ -79,7 +83,7 @@ impl Tools {
         }
         Ok(lines
             .into_iter()
-            .filter(|l| spec.fields.contains(&l.name))
+            .filter(|l| spec.fields.iter().any(|f| f.name == l.name))
             .map(|l| Searched {
                 fails: l.fails.map(|values| Counterexample {
                     values,
@@ -111,7 +115,7 @@ impl Tools {
             .take(10)
             .map(|m| format!("{}:{}: {}", m.path, m.line, messages::cut(&m.text, 300)))
             .collect();
-        let job = self.program("FuzzMain.lean", &[&spec.compiled], &["vet"], limits);
+        let job = self.program("FuzzMain.lean", &spec.see(), &["vet"], limits);
         let done = self.start(&job)?;
         let text = String::from_utf8_lossy(&done.stdout).into_owned();
         match text.lines().last().and_then(|l| serde_json::from_str::<Vec<String>>(l).ok()) {

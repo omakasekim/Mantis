@@ -14,11 +14,12 @@ pub fn verus() -> &'static VerusBackend {
     B.get_or_init(VerusBackend::new)
 }
 
-/// Without the tool there is nothing to test. With `MANTIS_REQUIRE_TOOLS` that is an error.
+/// Without the tool there is nothing to test. With `MANTIS_REQUIRE_TOOLS` that is an error,
+/// and what does not work is one always.
 pub fn missing() -> bool {
     use mantis_core::Backend;
     match verus().available() {
-        Err(e) if std::env::var_os("MANTIS_REQUIRE_TOOLS").is_none() => {
+        Err(e) if e.0.contains(mantis_verus::HOW_TO_GET) && std::env::var_os("MANTIS_REQUIRE_TOOLS").is_none() => {
             eprintln!("not tested: {e}");
             true
         }

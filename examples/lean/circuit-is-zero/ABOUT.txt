@@ -1,0 +1,1 @@
+Equations of a zero-knowledge circuit for 'is x zero': enough of them that no wrong answer can be proved.

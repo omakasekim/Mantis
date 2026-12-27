@@ -9,6 +9,7 @@ candidate, gives every declaration in them to the kernel of Lean, on top of the 
 the claim itself, out of the type that stands in the specification.
 -/
 import Lean
+import Shim
 
 open Lean Std
 
@@ -87,8 +88,7 @@ partial def wExpr (e : Expr) : W Nat := do
     | .fvar _ | .mvar _ => throw <| IO.userError "an expression is not closed"
     | .mdata _ a => return ← wExpr a
     | .bvar i => pure <| Json.mkObj [("bvar", i)]
-    | .lit (.natVal n) => pure <| Json.mkObj [("natVal", s!"{n}")]
-    | .lit (.strVal s) => pure <| Json.mkObj [("strVal", s)]
+    | .lit l => pure (literal l)
     | .sort l => pure <| Json.mkObj [("sort", toJson (← wLevel l))]
     | .const n us =>
       pure <| Json.mkObj [("const", Json.mkObj [("name", toJson (← wName n)), ("us", toJson (← us.mapM wLevel))])]
@@ -184,7 +184,7 @@ partial def wConst (c : Name) : W Unit := do
     let types ← types.mapM fun t => return Json.mkObj <| (← common t.name t.levelParams t.type) ++
       [("numParams", toJson t.numParams), ("numIndices", toJson t.numIndices), ("all", ← wNames t.all),
         ("ctors", ← wNames t.ctors), ("numNested", toJson t.numNested), ("isRec", toJson t.isRec),
-        ("isReflexive", toJson t.isReflexive), ("isUnsafe", toJson t.isUnsafe)]
+        ("isUnsafe", toJson t.isUnsafe)] ++ flags t
     let ctors ← ctors.mapM fun k => return Json.mkObj <| (← common k.name k.levelParams k.type) ++
       [("induct", toJson (← wName k.induct)), ("cidx", toJson k.cidx), ("numParams", toJson k.numParams),
         ("numFields", toJson k.numFields), ("isUnsafe", toJson k.isUnsafe)]
@@ -200,7 +200,7 @@ def header : Json :=
   Json.mkObj [("meta", Json.mkObj [
     ("exporter", Json.mkObj [("name", "mantis"), ("version", "1")]),
     ("lean", Json.mkObj [("version", Lean.versionString), ("githash", Lean.githash)]),
-    ("format", Json.mkObj [("version", "3.1.0")])])]
+    ("format", Json.mkObj [("version", format)])])]
 
 /-- The constants in the files of a module and of what it imports, as far as that is at or below `root`. The rest
 of the library is not loaded: a constant that is not found here is one the reader knows. -/
@@ -330,10 +330,13 @@ def rLine (j : Json) : R (Option Declaration) := do
     if ← types.anyM (field · "isUnsafe" Bool) then throw "an inductive type is unsafe"
     let types' : List InductiveType ← types.mapM fun t => do
       let c ← rConst t
-      return { name := c.name, type := c.type
-               ctors := ctors.filterMap fun (i, k) => if i == c.name then some { name := k.name, type := k.type } else none }
+      let own := ctors.filterMap fun (i, k) => if i == c.name then some { name := k.name, type := k.type } else none
+      return inductiveType c.name c.type own (← wantedFlags.mapM (field t · Bool))
     return some (.inductDecl (← namesAt first "levelParams") (← field first "numParams" Nat) types' false)
-  | k => throw s!"the export has a line of the unknown kind {k}"
+  | k =>
+    let some l := readLiteral k body | throw s!"the export has a line of the unknown kind {k}"
+    pushExpr j (.lit l)
+    return none
 
 /-! ### Judging -/
 
@@ -477,6 +480,21 @@ def checkAxioms (env : Kernel.Environment) (rules : Rules) (what : String) (name
     unless rules.axioms.contains a do throw (.forbidden s!"{what} rests on the axiom {a}, which is not allowed")
   return found
 
+/-- Whether a field is a claim: the projection to it is a theorem only if its type is a proposition. -/
+def isClaim (env : Kernel.Environment) (n : Name) : IO Bool := do
+  let some p := env.find? (`Spec.Required ++ n) | return false
+  let value := .lam `r (mkConst `Spec.Required) (.app (mkConst p.name) (.bvar 0)) .default
+  return (← add env (.thmDecl { name := `Mantis.claim, levelParams := [], type := p.type, value })) matches .ok _
+
+/-- A declaration `root.x` hides a constant `x` of the library from text that stands in the namespace `root` and
+opens the namespaces `opened`. The first pair of such names. -/
+def clash (env : Kernel.Environment) (names : List Name) (root : Name) (opened : List Name) : Option (Name × Name) :=
+  names.findSome? fun n => do
+    if n.isInternal || !root.isPrefixOf n || n == root then none else
+    let short := n.replacePrefix root .anonymous
+    let found ← (.anonymous :: opened).map (· ++ short) |>.find? fun m => (env.find? m).isSome
+    return (n, found)
+
 def judgeSpec (env : Kernel.Environment) (rules : Rules) : J (List Name) := do
   discard <| required env
   let ((), names) := (closure env false `Spec.Required).run {}
@@ -532,7 +550,7 @@ def exportAll (env : Kernel.Environment) (path : System.FilePath) : IO Unit :=
     let act : W Unit := do
       line header
       -- Literals stand for these, also where no term names them.
-      for n in [``Nat, ``Char.ofNat, ``String.ofList] do wConst n
+      for n in literals do wConst n
       wConst `Mantis.solution
     act.run source |>.run' { text := .ofHandle h }
 
@@ -548,7 +566,15 @@ def answer (r : Except Stop (List (String × Json))) : IO UInt32 := do
 def strings (j : Json) (k : String) : IO (List String) :=
   IO.ofExcept (j.getObjValAs? (List String) k)
 
-/-- Input: a line of JSON with the rules, the export of the specification, a line `---`, that of the candidate. -/
+/-- The parts of a text between lines `---`. -/
+def parts (lines : List String) : List (List String) :=
+  let (last, done) := lines.foldl (init := ([], [])) fun (now, done) l =>
+    if l == "---" then ([], now.reverse :: done) else (l :: now, done)
+  (last.reverse :: done).reverse
+
+/-- Input: a line of JSON with the rules, the export of the specification, a line `---`, that of the candidate.
+Between the two, with one more `---`, may stand what was made from a program of the candidate by a translator: its
+declarations come first, so the candidate cannot replace them. -/
 def judgeMain (specOnly : Bool) (full : Option System.FilePath) : IO UInt32 := do
   let input ← (← IO.getStdin).readToEnd
   let some (first, rest) := (match input.splitOn "\n" with | a :: r => some (a, r) | [] => none) | return 2
@@ -556,15 +582,18 @@ def judgeMain (specOnly : Bool) (full : Option System.FilePath) : IO UInt32 := d
   let rules : Rules :=
     { axioms := (← strings j "axioms").map String.toName, anyDefinition := ← IO.ofExcept (j.getObjValAs? Bool "noncomputable") }
   let imports := (← strings j "imports").toArray.map fun s => { module := s.toName : Import }
-  let (spec, cand) := rest.span (· != "---")
+  let all := parts rest
   let base ← importModules imports {} (trustLevel := 0) (loadExts := false) (level := .private)
   let act : J (List (String × Json)) := do
-    let env ← readInto base.toKernelEnv ("\n".intercalate spec) false rules
-    let own ← judgeSpec env rules
+    let spec :: rest := all | throw (.broken "there is no specification")
+    let mut e ← readInto base.toKernelEnv ("\n".intercalate spec) false rules
+    let own ← judgeSpec e rules
     if specOnly then
-      return [("fields", toJson ((← required env).2.map fun (n, _) => toString n)), ("axioms", toJson (own.map toString))]
-    let env ← readInto env ("\n".intercalate (cand.drop 1)) true rules
-    let (env, fs) ← judge env rules
+      let fs ← (← required e).2.mapM fun (n, _) => return Json.mkObj [("name", toString n), ("proof", ← isClaim e n)]
+      return [("fields", toJson fs), ("axioms", toJson (own.map toString))]
+    unless rest.length == 1 || rest.length == 2 do throw (.broken "the input has the wrong number of parts")
+    for part in rest do e ← readInto e ("\n".intercalate part) true rules
+    let (env, fs) ← judge e rules
     if let some p := full then exportAll env p
     return [("fields", toJson <| fs.map fun f => Json.mkObj [("name", f.name), ("proof", f.proof),
       ("axioms", toJson (f.axioms.map toString)), ("millis", f.millis)])]
@@ -574,9 +603,16 @@ def main (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
   match args with
   | "export" :: mod :: root :: wanted => Gate.dump mod.toName root.toName (wanted.map String.toName); return 0
+  | "clash" :: mod :: root :: opened =>
+    let (_, all) ← own mod.toName mod.toName {} {}
+    let (data, _) ← readModuleData (← findOLean mod.toName)
+    let env ← importModules data.imports {} (trustLevel := 0) (loadExts := false) (level := .private)
+    if let some (n, m) := clash env.toKernelEnv (all.toList.map (·.1)) root.toName (opened.map String.toName) then
+      IO.println s!"`{n}` has the name of `{m}`, which Lean or a library defines."
+    return 0
   | ["judge"] => judgeMain false none
   | ["judge", path] => judgeMain false (some path)
   | ["judge-spec"] => judgeMain true none
-  | _ => IO.eprintln "usage: export MODULE ROOT [NAME ...] | judge [EXPORT] | judge-spec"; return 2
+  | _ => IO.eprintln "usage: export MODULE ROOT [NAME ...] | clash MODULE ROOT [OPENED ...] | judge [EXPORT] | judge-spec"; return 2
 
 end Gate

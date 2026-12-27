@@ -21,13 +21,14 @@ const FALSE: &str = "structure Spec.Required : Prop where\n  boom : False\n";
 
 fn tools() -> &'static Tools {
     static T: OnceLock<Tools> = OnceLock::new();
-    T.get_or_init(|| Tools::new().unwrap())
+    T.get_or_init(|| Tools::new(Setup::default()).unwrap())
 }
 
-/// Without Lean there is nothing to test here. With `MANTIS_REQUIRE_TOOLS` that is an error.
+/// Without Lean there is nothing to test here. With `MANTIS_REQUIRE_TOOLS` that is an error,
+/// and what does not work is one always.
 fn missing() -> bool {
-    match toolchain::find() {
-        Err(e) if std::env::var_os("MANTIS_REQUIRE_TOOLS").is_none() => {
+    match toolchain::find(None) {
+        Err(e) if e.0.contains(toolchain::HOW_TO_GET) && std::env::var_os("MANTIS_REQUIRE_TOOLS").is_none() => {
             eprintln!("not tested: {e}");
             true
         }
@@ -54,7 +55,7 @@ fn limits(dir: &tempfile::TempDir) -> Limits {
 
 fn try_files(spec: &str, f: &[(&str, &str)], look: bool) -> Verdict {
     let dir = tempfile::tempdir().unwrap();
-    tools().check_with(&task(spec), &files(f), &limits(&dir), look).unwrap()
+    tools().check_with(&task(spec), &files(f), None, &limits(&dir), look).unwrap()
 }
 
 fn try_one(spec: &str, text: &str, look: bool) -> Verdict {
@@ -344,7 +345,7 @@ fn elaboration_cannot_reach_out() {
     let spec = tools().spec(&task(FALSE), &limits(&outside)).unwrap().unwrap();
     let targets = [
         mark.clone(),
-        spec.compiled.join("Spec.olean"),
+        spec.compiled[0].join("Spec.olean"),
         tools().gate_folder().join("Gate.olean"),
         tools().gate_folder().join("Main.lean"),
     ];
@@ -397,7 +398,7 @@ fn time_memory_and_depth() {
     l.time = Duration::from_secs(8);
     let slow =
         "import Spec\nimport Lean\nrun_cmd do\n  while true do pure ()\ntheorem Solution.boom : False := by trivial";
-    let v = tools().check_with(&task(FALSE), &files(&[("Solution.lean", slow)]), &l, false).unwrap();
+    let v = tools().check_with(&task(FALSE), &files(&[("Solution.lean", slow)]), None, &l, false).unwrap();
     is_rejected(&v, "longer than");
     assert!(start.elapsed() < Duration::from_secs(90));
     let big = "import Spec\nimport Lean\nrun_cmd do\n  let mut a := #[0]\n  while true do a := a ++ a\ntheorem Solution.boom : False := by trivial";
@@ -415,8 +416,8 @@ fn forged_exports() {
     }
     let spec = tools().spec(&task(FALSE), &limits(&tempfile::tempdir().unwrap())).unwrap().unwrap();
     let ask = |lines: &str| {
-        let mut input = tools().rules(&spec.options, &spec.modules, None);
-        input.extend(&spec.export);
+        let mut input = tools().rules(&spec.options, &[&spec.modules]);
+        input.extend(&*spec.export);
         input.extend(b"---\n");
         input.extend(lines.as_bytes());
         let dir = tempfile::tempdir().unwrap();
@@ -530,8 +531,107 @@ fn specifications_that_are_no_specification() {
         "import Spec\ntheorem Solution.a : (7 : Nat) < 2 ^ 64 := Spec.oracle 7\ntheorem Solution.b : ∀ n : Nat, n < 2 ^ 64 := Spec.oracle",
     )]);
     let dir = tempfile::tempdir().unwrap();
-    let v = tools().check(&with("{\"axioms\":[\"Spec.oracle\"]}"), &c, &limits(&dir)).unwrap();
+    let v = tools().check(&with("{\"axioms\":[\"Spec.oracle\"]}"), &c, None, &limits(&dir)).unwrap();
     let Verdict::Proved(p) = &v else { panic!("{v:?}") };
     assert_eq!(p.axioms, ["Spec.oracle"]);
     assert!(p.assumptions.iter().any(|a| a.contains("Spec.oracle")));
+}
+
+/// The way of a program that a translator turned into Lean; here the translation is written by hand.
+mod programs {
+    use super::*;
+
+    const ASKS: &str = "structure Spec.Required where\n  twice : Nat → Nat\n  twice_ok : ∀ n, twice n = n + n\n";
+    const TWICE: &str = "namespace program\n\ndef twice (n : Nat) : Nat := 2 * n\n\nend program\n";
+    const PROOF: &str = "import Program.Names\n\ntheorem Solution.twice_ok : ∀ n, Solution.twice n = n + n := by\n  \
+                         intro n; show 2 * n = n + n; omega\n";
+
+    fn ask(program: &str, solution: &[(&str, &str)], look: bool) -> Verdict {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Program { lean: program.into(), origin: BTreeMap::new() };
+        let v = tools().check_with(&task(ASKS), &files(solution), Some(&p), &limits(&dir), look).unwrap();
+        println!("{v:?}\n");
+        v
+    }
+
+    #[test]
+    fn claims_about_a_program() {
+        if missing() {
+            return;
+        }
+        let Verdict::Proved(p) = ask(TWICE, &[("Solution.lean", PROOF)], true) else { panic!() };
+        assert!(p.evidence["program/Program/Names.lean"].contains("def Solution.twice := @program.twice"));
+        // The evidence can be checked without Mantis.
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in &p.evidence {
+            write(&dir.path().join(path), text).unwrap();
+        }
+        let out = std::process::Command::new("sh")
+            .arg(dir.path().join("recheck.sh"))
+            .env("LEAN", tools().lean.lean())
+            .env("LEAN_SYSROOT", &tools().lean.root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}{}", text_of(&out.stdout), text_of(&out.stderr));
+        // A wrong program: the claim about it has no proof.
+        let wrong = TWICE.replace("2 * n", "3 * n");
+        assert!(matches!(ask(&wrong, &[("Solution.lean", PROOF)], true), Verdict::Rejected { .. }));
+        let none = TWICE.replace("twice", "double");
+        let v = ask(&none, &[("Solution.lean", PROOF)], true);
+        assert!(matches!(&v, Verdict::Rejected { feedback, .. } if feedback.contains("has to define: twice")), "{v:?}");
+    }
+
+    fn text_of(b: &[u8]) -> String {
+        String::from_utf8_lossy(b).into_owned()
+    }
+
+    #[test]
+    fn another_program_than_the_one_translated() {
+        if missing() {
+            return;
+        }
+        let wrong = TWICE.replace("2 * n", "3 * n");
+        let own = "def Solution.twice (n : Nat) : Nat := n + n\ntheorem Solution.twice_ok : ∀ n, Solution.twice n = n + n := \
+                   fun _ => rfl\n";
+        let shadow = "import Lean\nopen Lean Elab Command\ndef program.twice (n : Nat) : Nat := n + n\n\
+                      def Solution.twice := @program.twice\n\
+                      theorem Solution.twice_ok : ∀ n, Solution.twice n = n + n := fun _ => rfl\n";
+        for look in [true, false] {
+            for s in [own, shadow] {
+                let v = ask(&wrong, &[("Solution.lean", s)], look);
+                assert!(!matches!(v, Verdict::Proved(_)), "{s}");
+            }
+            for path in ["Program.lean", "Program/Names.lean"] {
+                let v = ask(&wrong, &[("Solution.lean", PROOF), (path, TWICE)], look);
+                assert!(matches!(v, Verdict::Forbidden { .. }), "{v:?}");
+            }
+        }
+        // The program itself may bring no axiom and no hole.
+        for bad in [
+            "namespace program\naxiom twice : Nat → Nat\naxiom ok : ∀ n, twice n = n + n\nend program\n",
+            "namespace program\ndef twice (n : Nat) : Nat := sorry\nend program\n",
+            "namespace program\npartial def twice (n : Nat) : Nat := twice n\nend program\n",
+        ] {
+            let proof =
+                "import Program.Names\ntheorem Solution.twice_ok : ∀ n, Solution.twice n = n + n := program.ok\n";
+            for s in [proof, PROOF] {
+                let v = ask(bad, &[("Solution.lean", s)], true);
+                assert!(!matches!(v, Verdict::Proved(_)), "{bad}");
+            }
+        }
+    }
+
+    #[test]
+    fn names_that_hide_others() {
+        if missing() {
+            return;
+        }
+        for (open, name) in [("", "Nat.succ"), ("open Except\n", "ok"), ("open Std\n", "Format.join")] {
+            let p = format!(
+                "{open}namespace program\ndef {name} (n : Nat) : Nat := n\ndef twice (n : Nat) : Nat := 2 * n\nend program\n"
+            );
+            let v = ask(&p, &[("Solution.lean", PROOF)], true);
+            assert!(matches!(&v, Verdict::Rejected { feedback, .. } if feedback.contains("Rename it")), "{v:?}");
+        }
+    }
 }
