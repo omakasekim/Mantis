@@ -61,6 +61,9 @@ fn all_of(backend: &str) {
                 Command::new("grep").args(["-rlE", "/Users/|/home/", "b.mantis"]).current_dir(&p).output().unwrap();
             assert_eq!(String::from_utf8_lossy(&grep.stdout), "", "{name}");
             run(&["recheck", "--task-hash", hash.trim(), "b.mantis"], 0);
+            if name == "evm/transfer" {
+                without_mantis(&p.join("b.mantis"));
+            }
         }
         for w in e.folders.keys().filter(|f| f.starts_with("wrong")) {
             let o = mantis(&p, &home, &["check", w]);
@@ -73,6 +76,27 @@ fn all_of(backend: &str) {
         }
         println!("{name}: {} folders", e.folders.len());
     }
+}
+
+/// What the README of a bundle says about checking it without Mantis. The tests of Lean and Aeneas try theirs.
+fn without_mantis(bundle: &Path) {
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(bundle.join("manifest.json")).unwrap()).unwrap();
+    let command: Vec<&str> = manifest["recheck"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
+    let evidence = bundle.join("evidence");
+    let run = || {
+        let o = Command::new(command[0]).args(&command[1..]).current_dir(&evidence).output().unwrap();
+        (o.status.code(), String::from_utf8(o.stdout).unwrap())
+    };
+    let (code, said) = run();
+    assert!(code == Some(0) && said.contains(" 0 not answered with unsat"), "{said}");
+    // It would notice.
+    let question = std::fs::read_dir(evidence.join("smt")).unwrap().next().unwrap().unwrap().path();
+    std::fs::write(&question, "(check-sat)\n").unwrap();
+    let (code, said) = run();
+    assert!(code == Some(1) && said.contains(": sat") && said.contains(" 1 not answered with unsat"), "{said}");
+    std::fs::remove_file(&question).unwrap();
+    assert_eq!(run().0, Some(1));
 }
 
 #[test]
