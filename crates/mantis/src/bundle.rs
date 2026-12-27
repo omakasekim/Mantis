@@ -104,9 +104,8 @@ pub fn make(pinned: &Pinned, candidate: &Candidate, proof: &Proof, extra: Extra)
     Ok(files)
 }
 
-/// Writes a bundle so that there is never half of one at `to`.
-pub fn write(to: &Path, files: &Files, replace: bool) -> Result<(), String> {
-    let say = |e: std::io::Error| format!("cannot write {}: {e}", to.display());
+/// Whether nothing is at `to` that must stay.
+pub fn may_write(to: &Path, replace: bool) -> Result<(), String> {
     if to.symlink_metadata().is_ok() {
         if !to.join(MANIFEST).is_file() {
             return Err(format!("{} is there already and is no bundle", to.display()));
@@ -115,6 +114,13 @@ pub fn write(to: &Path, files: &Files, replace: bool) -> Result<(), String> {
             return Err(format!("{} is there already; --force replaces it", to.display()));
         }
     }
+    Ok(())
+}
+
+/// Writes a bundle so that there is never half of one at `to`.
+pub fn write(to: &Path, files: &Files, replace: bool) -> Result<(), String> {
+    let say = |e: std::io::Error| format!("cannot write {}: {e}", to.display());
+    may_write(to, replace)?;
     let folder = match to.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),

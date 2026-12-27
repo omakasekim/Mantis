@@ -346,7 +346,7 @@ impl Run<'_> {
         let agents: Vec<&AgentConfig> =
             self.project.config.agent.iter().flat_map(|a| std::iter::repeat_n(a, a.branches as usize)).collect();
         if agents.is_empty() {
-            return Err("mantis.toml names no [[agent]] to ask; docs/AGENTS.md has examples".into());
+            return Err("nobody can be asked".into());
         }
         let (mut log, events) = Log::open(&self.folder)?;
         let blobs = log.blobs();

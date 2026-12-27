@@ -15,7 +15,7 @@ use crate::bundle::{self, Expect, Extra};
 use crate::doctor::{self, State as Found};
 use crate::judge::{first_refuted, judge};
 use crate::log::{Blobs, EVENTS, Event, Log, Outcome, read_events};
-use crate::project::{Approval, CANDIDATE, CONFIG, Pinned, Project, home, parse_duration};
+use crate::project::{Approval, CANDIDATE, CONFIG, Pinned, Project, can_ask, home, parse_duration};
 use crate::prompt::Sources;
 use crate::prove::{Finish, Run, State, new_id};
 use crate::report::{Report, items, short_evidence};
@@ -509,7 +509,7 @@ fn make(here: &Path, a: InitArgs, tools: &Tools) -> Result<u8, String> {
         (None, None) => {
             let ready = |name: &str| tools.backend(name).is_ok_and(|b| b.available().is_ok());
             Some(init::first(&known, ready).ok_or(
-                "no backend is ready, so there is no example to begin with. `mantis doctor` says what is missing",
+                "no backend is ready yet, and one is enough to begin with: `mantis doctor` says how to get it",
             )?)
         }
     };
@@ -570,6 +570,32 @@ fn make_with_code(folder: &Path, code: &Path, a: &InitArgs, tools: &Tools) -> Re
     Ok(YES)
 }
 
+/// Where the last column of `mantis doctor` begins.
+const DETAIL: usize = 29;
+
+/// The text with its lines broken at spaces to be no longer than `width`, all but the first after `indent` spaces.
+fn wrapped(text: &str, width: usize, indent: usize) -> String {
+    let next = "\n".to_string() + &" ".repeat(indent);
+    let mut lines = Vec::new();
+    for l in text.lines() {
+        if l.chars().count() <= width {
+            lines.push(l.to_string());
+            continue;
+        }
+        let mut line = String::new();
+        for word in l.split(' ') {
+            if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
+                lines.push(std::mem::take(&mut line));
+            } else if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        lines.push(line);
+    }
+    lines.join(&next)
+}
+
 fn look(here: &Path, asked: bool, json: bool, tools: &Tools) -> Result<u8, String> {
     // Outside of any project the computer alone is looked at.
     let inside = here.canonicalize().is_ok_and(|h| h.ancestors().any(|d| d.join(CONFIG).is_file()));
@@ -585,14 +611,21 @@ fn look(here: &Path, asked: bool, json: bool, tools: &Tools) -> Result<u8, Strin
     }
     let l = Look::new(std::io::stdout().is_terminal());
     out(&format!("mantis {}\n", env!("CARGO_PKG_VERSION")));
+    let columns = rustix::termios::tcgetwinsize(std::io::stdout()).map_or(0, |w| usize::from(w.ws_col));
+    // In a file or a pipe each finding stays on its line.
+    let width = if columns == 0 { usize::MAX } else { columns.saturating_sub(DETAIL).max(30) };
     for f in &found {
         let mark = match f.state {
             Found::Ok => l.good("ok      "),
             Found::Optional => l.soft("optional"),
             Found::Missing => l.bad("missing "),
         };
-        let detail = clean(&f.detail).replace('\n', "\n                             ");
-        out(&format!("{mark}  {:<18} {detail}\n", f.what));
+        out(&format!("{mark}  {:<18} {}\n", f.what, wrapped(&clean(&f.detail), width, DETAIL)));
+    }
+    if project.is_none() && !found.iter().any(|f| f.state == Found::Ok && f.what.starts_with("backend ")) {
+        out(
+            "\nOne backend is enough. The smallest to get is z3, for evm. Then `mantis init demo` makes a first project.\n",
+        );
     }
     Ok(if bad { CANNOT } else { YES })
 }
@@ -1032,8 +1065,11 @@ fn prove(mut p: Project, a: ProveArgs, tools: &Tools) -> Result<u8, String> {
             return Err(format!("{CONFIG} names no agent {n:?}"));
         }
     }
-    let id = match &a.resume {
-        Some(id) => load_run(&p, Some(id)).map(|r| r.0)?,
+    let (id, proved) = match &a.resume {
+        Some(id) => {
+            let (id, s, _) = load_run(&p, Some(id))?;
+            (id, matches!(s.ended, Some((Outcome::Proved, _))))
+        }
         None => {
             if let Ok((id, s, _)) = load_run(&p, None)
                 && s.ended.is_none()
@@ -1044,9 +1080,12 @@ fn prove(mut p: Project, a: ProveArgs, tools: &Tools) -> Result<u8, String> {
                      another"
                 ));
             }
-            new_id()
+            (new_id(), false)
         }
     };
+    if !proved {
+        can_ask(&p.config.agent)?;
+    }
     let folder = runs_dir(&p).join(&id);
     let l = Look::new(std::io::stderr().is_terminal());
     if !a.json {
@@ -1080,11 +1119,15 @@ fn prove(mut p: Project, a: ProveArgs, tools: &Tools) -> Result<u8, String> {
             Outcome::NeedsPerson => PERSON,
         });
     }
-    let used = format!("{} and about {} tokens", plural(attempts(&state), "attempt"), state.tokens);
+    // Code that is given may need nobody.
+    let used = match attempts(&state) {
+        0 => String::new(),
+        n => format!(", after {} and about {} tokens", plural(n, "attempt"), state.tokens),
+    };
     Ok(match outcome {
         Outcome::Proved => {
             let (to, lemmas) = keep(&p, &run.pinned, &state, &folder)?;
-            eprintln!("\n{}: {}, after {used}.", l.good("Proved"), line(&what, 400));
+            eprintln!("\n{}: {}{used}.", l.good("Proved"), line(&what, 400));
             if lemmas > 0 {
                 eprintln!("{} kept for later proofs.", plural(lemmas, "lemma"));
             }
@@ -1095,7 +1138,7 @@ fn prove(mut p: Project, a: ProveArgs, tools: &Tools) -> Result<u8, String> {
             YES
         }
         Outcome::NotProved => {
-            eprintln!("\n{} after {used}. {}", l.bad("Not proved"), line(&what, 1000));
+            eprintln!("\n{}{used}. {}", l.bad("Not proved"), line(&what, 1000));
             eprintln!("`mantis report` has the details. With higher [limits] `mantis prove --resume` goes on.");
             NO
         }
@@ -1210,6 +1253,17 @@ fn make_bundle(p: &Project, a: BundleArgs, tools: &Tools) -> Result<u8, String> 
     let pinned = p.approved_task()?;
     let backend = tools.backend(&pinned.task.backend)?;
     let given = verify::given(backend, &pinned.task);
+    let to = a.output.clone().unwrap_or_else(|| {
+        let plain: String = pinned
+            .task
+            .name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+            .collect();
+        PathBuf::from(format!("{plain}.mantis"))
+    });
+    // Before the checker works for some time.
+    bundle::may_write(&to, a.force)?;
     let mut run = None;
     let candidate = match &a.candidate {
         Some(f) => candidate_at(p, f, given)?,
@@ -1255,15 +1309,6 @@ fn make_bundle(p: &Project, a: BundleArgs, tools: &Tools) -> Result<u8, String> 
     let approval = p.approval()?;
     let files =
         bundle::make(&pinned, &candidate, proof, Extra { approval: approval.as_ref(), report: &r, given, transcript })?;
-    let to = a.output.unwrap_or_else(|| {
-        let plain: String = pinned
-            .task
-            .name
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
-            .collect();
-        PathBuf::from(format!("{plain}.mantis"))
-    });
     bundle::write(&to, &files, a.force)?;
     out(&format!(
         "{}: {}, {} proved.\nWhoever gets it checks it with\n  mantis recheck --task-hash {} {}\n",
@@ -1351,7 +1396,15 @@ fn lemmas(here: &Path, c: LemmaCommand) -> Result<u8, String> {
             }
             return Ok(if found.is_empty() { NO } else { YES });
         }
-        LemmaCommand::List { backend } => short(&store.list(backend.as_deref(), usize::MAX).map_err(say)?),
+        LemmaCommand::List { backend } => {
+            let all = store.list(backend.as_deref(), usize::MAX).map_err(say)?;
+            if all.is_empty() {
+                eprintln!(
+                    "No lemmas yet. `mantis prove` keeps those of a proof, and `mantis lemmas add` one of your own."
+                );
+            }
+            short(&all)
+        }
         LemmaCommand::Show { id } => {
             let m = store.get(id).map_err(say)?.ok_or_else(|| format!("there is no lemma {id}"))?;
             let e = m.entry;
@@ -1402,6 +1455,15 @@ fn lemmas(here: &Path, c: LemmaCommand) -> Result<u8, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_findings_are_broken_at_spaces() {
+        assert_eq!(wrapped("one two three", 7, 2), "one two\n  three");
+        assert_eq!(wrapped("a word that-is-too-long x", 6, 0), "a word\nthat-is-too-long\nx");
+        // What stands below each other on purpose stays there.
+        assert_eq!(wrapped("a\n  ^ here", 9, 1), "a\n   ^ here");
+        assert_eq!(wrapped("all of it", usize::MAX, 3), "all of it");
+    }
 
     #[test]
     fn everything_has_a_help_text() {

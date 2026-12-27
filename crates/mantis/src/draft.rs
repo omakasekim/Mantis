@@ -7,7 +7,7 @@ use std::time::Duration;
 use mantis_core::{Backend, Candidate, Limits, Task};
 
 use crate::answer;
-use crate::project::{Format, Project};
+use crate::project::{Format, Project, can_ask};
 use crate::prompt::{self, Drafted, Sources};
 use crate::prove::call;
 use crate::util::{Files, line};
@@ -54,7 +54,8 @@ pub fn draft(
     stop: &AtomicBool,
     warn: &(dyn Fn(&str) + Sync),
 ) -> Result<Draft, String> {
-    let agent = project.config.agent.first().ok_or("mantis.toml names no [[agent]] to ask")?;
+    can_ask(&project.config.agent[..project.config.agent.len().min(1)])?;
+    let agent = &project.config.agent[0];
     if backend.spec_guide().trim().is_empty() {
         return Err(format!("the backend {} does not explain its specifications to agents", backend.name()));
     }

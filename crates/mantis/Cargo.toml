@@ -22,7 +22,7 @@ mantis-lean = { path = "../mantis-lean" }
 mantis-lemmas = { path = "../mantis-lemmas" }
 mantis-run = { path = "../mantis-run" }
 mantis-verus = { path = "../mantis-verus" }
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process", "termios"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 signal-hook = "0.3"

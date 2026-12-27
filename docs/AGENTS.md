@@ -28,6 +28,8 @@ The prompt comes
 - as an argument, in the place of `{prompt}`. macOS takes up to 768 KiB, Linux 128 KiB;
 - in a file, with its path in the place of `{file}`.
 
+The program is looked for in `PATH`, or, if its name has a `/`, from the folder of the project.
+
 The answer is what the command writes to standard output, with exit status 0. Each call is a new process in an empty
 temporary folder, in which it may write, and it ends when Mantis ends, however that happens. It has the environment of
 Mantis without the variables that begin with `MANTIS_`, and two more: `MANTIS_AGENT=1` and `MANTIS_PROJECT`, the path of

@@ -232,7 +232,21 @@ fn a_run_needs_an_approved_specification_and_an_agent() {
     p.run(&["prove"]).is(2).says("not the one that was approved");
     p.config("[[agent]]\ncommand = [\"no-such-program\"]\n[limits]\npause = \"1ms\"\n");
     p.approve();
-    p.run(&["prove"]).is(1).says("is not there");
+    p.run(&["prove"]).is(2).says("no-such-program of the agent agent is not there");
+    p.run(&["spec", "draft", "add two bytes"]).is(2).says("is not there");
+    p.run(&["runs"]).is(0).says("No runs yet");
+}
+
+#[test]
+fn an_agent_can_be_a_script_in_the_project() {
+    let p = Project::new("");
+    let script = p.path("p/tools/ask.sh");
+    std::fs::create_dir(p.path("p/tools")).unwrap();
+    std::fs::write(&script, format!("#!/bin/sh\nexec '{AGENT}' right\n")).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    p.config("[[agent]]\nname = \"mine\"\ncommand = [\"tools/ask.sh\"]\n");
+    p.run(&["doctor"]).is(0).says("ask.sh is there");
+    p.run(&["prove"]).is(0).says("mine found it");
 }
 
 #[test]

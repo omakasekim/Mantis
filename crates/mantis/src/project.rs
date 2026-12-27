@@ -6,6 +6,7 @@ use std::time::Duration;
 use mantis_core::Task;
 use serde::{Deserialize, Serialize};
 
+use crate::guard;
 use crate::util::{read_text, read_tree, write_atomic};
 
 pub const CONFIG: &str = "mantis.toml";
@@ -155,6 +156,17 @@ pub struct Lemmas {
     pub off: bool,
 }
 
+/// Whether somebody can be asked. A run that begins without would only count failures.
+pub fn can_ask(agents: &[AgentConfig]) -> Result<(), String> {
+    if agents.is_empty() {
+        return Err(format!("{CONFIG} names no [[agent]] to ask; its comments and docs/AGENTS.md have examples"));
+    }
+    match agents.iter().find(|a| !guard::on_path(&a.command[0])) {
+        Some(a) => Err(format!("the program {} of the agent {} is not there; {CONFIG} names it", a.command[0], a.name)),
+        None => Ok(()),
+    }
+}
+
 /// `90s`, `10m`, `2h`, `500ms`.
 pub fn parse_duration(s: &str) -> Result<Duration, String> {
     let digits = s.bytes().take_while(u8::is_ascii_digit).count();
@@ -233,14 +245,21 @@ impl Project {
     pub fn open(root: &Path) -> Result<Project, String> {
         let file = root.join(CONFIG);
         let text = read_text(&file, 1024 * 1024)?;
-        let config: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+        let mut config: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
         let wrong = |m: String| Err(format!("{}: {m}", file.display()));
         if !mantis_core::safe_path(&config.task.spec) {
             return wrong(format!("spec = {:?} is no folder in the project", config.task.spec));
         }
-        for a in &config.agent {
+        for a in &mut config.agent {
             if a.command.first().is_none_or(String::is_empty) {
                 return wrong(format!("the command of agent {:?} is empty", a.name));
+            }
+            // It is started in an empty folder, where a path from here leads nowhere.
+            if a.command[0].contains('/')
+                && let Ok(p) = std::path::absolute(root.join(&a.command[0]))
+                && let Ok(p) = p.into_os_string().into_string()
+            {
+                a.command[0] = p;
             }
             if a.branches == 0 || a.branches > 16 {
                 return wrong(format!("agent {:?}: branches must be 1 to 16", a.name));
