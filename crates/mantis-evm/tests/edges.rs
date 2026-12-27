@@ -119,3 +119,16 @@ fn elements_in_storage() {
     refused(&ends, &format!("{first} {inner} {FAIL}"), "it reverts when");
     proved(&ends, &format!("{first} {second} {inner} {FAIL}"));
 }
+
+/// The next field of a struct in a mapping lies behind the first one.
+#[test]
+fn fields_of_a_struct() {
+    let spec = "storage mapping(uint256 => uint256) first at 3\nfunction f(uint256 k, uint256 v)\n  \
+                modifies storage[slot(first[k]) + 1]\n  ensures storage[slot(first[k]) + 1] == v\n  \
+                ensures first[k] == old(first[k])";
+    let code =
+        |n: u32| format!("{Y} {X} PUSH0 MSTORE PUSH 3 PUSH 32 MSTORE PUSH 64 PUSH0 KECCAK256 PUSH {n} ADD SSTORE STOP");
+    proved(spec, &code(1));
+    refused(spec, &code(0), "only what");
+    refused(spec, &code(2), "only what");
+}

@@ -1354,6 +1354,7 @@ impl<'s, 'a> Cx<'s, 'a> {
                     self.state_allowed(pos, "storage")?;
                     let v = match self.value(i)? {
                         V::Word(t) => t,
+                        V::Num(N { t, signed: false }) => a.behind_hash(t).map_or_else(|| self.index(i), Ok)?,
                         _ => self.index(i)?,
                     };
                     let (transient, ty) = (n == "transient", Ty::Uint(256));

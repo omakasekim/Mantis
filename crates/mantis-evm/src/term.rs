@@ -1246,6 +1246,19 @@ impl Arena {
         differ
     }
 
+    /// The slot with this number, which has more bits than a slot, if it is one of the first behind a hash. It is
+    /// taken for granted that there are enough of them: `keccak256.far_apart`.
+    pub fn behind_hash(&self, number: T) -> Option<T> {
+        let (parts, more) = self.as_lin(number);
+        let [(t, k)] = &parts[..] else { return None };
+        let (hash, more) = (self.resize(*t, 256), low64(&more)?);
+        if *k != BigUint::from(1u8) || self.bits(*t) > 256 || !matches!(&*self.node(hash), Node::Keccak(_)) {
+            return None;
+        }
+        self.trusts_hashes.set(true);
+        Some(self.add_n(hash, more))
+    }
+
     /// What `f` makes of terms in the case that these pairs of slots are different.
     pub fn while_apart<X>(&self, pairs: &[(T, T)], f: impl FnOnce() -> X) -> X {
         for (x, y) in pairs {

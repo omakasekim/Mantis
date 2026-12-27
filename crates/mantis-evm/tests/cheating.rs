@@ -522,6 +522,7 @@ fn what_could_be_misread_is_refused() {
         ("entry e\n  ensures topic(\"E(uint)\") == bytes32(0)", "written `uint256`"),
         ("fork osaka\nfork shanghai\nentry e", "declared twice"),
         ("storage mapping(int8 => uint256) s at 2\nentry e\n  modifies s", "cannot name all of"),
+        ("function f(uint256 a)\n  modifies storage[a + 1]", "may not fit into uint256"),
         // Numbers in the range that are none of the type would be left out.
         ("entry e\n  modifies everything\n  ensures forall uint8 i in 0..300: m[i] == 0", "may go beyond uint8"),
         ("function f(uint256 a)\n  ensures forall uint8 i in 0..a: i < 5", "may go beyond uint8"),
