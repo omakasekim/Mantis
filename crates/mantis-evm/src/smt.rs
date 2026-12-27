@@ -303,7 +303,7 @@ const MAX_OUTPUT: u64 = 16 << 20;
 /// What a question seldom takes more than, in megabytes, and what one takes that multiplies bit by bit.
 const ROOM: u64 = 600;
 const ROOM_IF_HARD: u64 = 1500;
-/// z3 says so only on its error output.
+/// What z3 says of it goes to its error output, if it says anything.
 const NOTHING: &str = "the solver ended without an answer, most likely for lack of memory";
 
 /// Finds z3: `MANTIS_Z3` if it is set, else the first on the search path.
@@ -399,8 +399,8 @@ impl Solver {
             },
             "timeout" => Answer::Unknown("out of time".into()),
             "unknown" => Answer::Unknown("the solver gave up".into()),
-            "" => Answer::Unknown(NOTHING.into()),
-            other if other.contains("error") && !other.contains("memory") => {
+            other if other.is_empty() || other.contains("memory") => Answer::Unknown(NOTHING.into()),
+            other if other.contains("error") => {
                 return Err(Failure(format!(
                     "z3 does not accept the question: {}",
                     other.chars().take(300).collect::<String>()
