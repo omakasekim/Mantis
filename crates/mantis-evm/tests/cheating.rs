@@ -534,6 +534,10 @@ fn limits_are_named() {
     assert!(named("storage uint256 n at 0\ninvariant n < 5\nentry e\n  requires callvalue == 0", breaks));
     assert!(!named("storage uint256 n at 0\ninvariant n < 5\nentry e", breaks));
     assert!(named("entry e\n  may revert", "may fail at any time"));
+    // The person hears of it before approving.
+    let warned = |spec: &str| spec_check(spec).unwrap().iter().any(|w| w.contains("nothing is said about calls"));
+    assert!(warned("entry e\n  requires callvalue == 0\n  ensures true"));
+    assert!(!warned("entry e\n  reverts when callvalue != 0\n  ensures true"));
 }
 
 /// The two usual checks before a product.

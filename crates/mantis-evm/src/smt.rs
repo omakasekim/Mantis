@@ -29,6 +29,8 @@ pub struct Script {
     pub wanted: Vec<T>,
     /// Whether products or quotients were left open.
     pub open: bool,
+    /// Whether it multiplies or divides bit by bit, which takes much time and memory.
+    pub hard: bool,
 }
 
 fn sort_name(s: Sort) -> String {
@@ -56,11 +58,13 @@ struct Writer<'a> {
     /// Places where bytes of an array that is only read at fixed places are cut into variables.
     cuts: HashMap<T, Vec<u64>>,
     open: bool,
+    hard: bool,
 }
 
 /// The formulas as a script that ends in `check-sat` and, if values are wanted, `get-value`.
 pub fn script(a: &Arena, asserts: &[T], mode: Mode, wanted: bool) -> Script {
-    let mut w = Writer { a, mode, out: String::new(), declared: BTreeSet::new(), cuts: HashMap::new(), open: false };
+    let (out, declared, cuts) = (String::new(), BTreeSet::new(), HashMap::new());
+    let mut w = Writer { a, mode, out, declared, cuts, open: false, hard: false };
     // Bodies of sums and statements about all values are not written, only their names.
     let mut seen = BTreeSet::new();
     let mut todo = asserts.to_vec();
@@ -100,7 +104,7 @@ pub fn script(a: &Arena, asserts: &[T], mode: Mode, wanted: bool) -> Script {
             let _ = writeln!(w.out, "(get-value ({}))", names.join(" "));
         }
     }
-    Script { text: w.out, wanted: list, open: w.open }
+    Script { text: w.out, wanted: list, open: w.open, hard: w.hard }
 }
 
 impl Writer<'_> {
@@ -190,6 +194,7 @@ impl Writer<'_> {
                     self.open = true;
                     self.call(&format!("open_{name}_{}", a.width(*x)), &[*x, *y], sort)
                 } else {
+                    self.hard |= hard;
                     format!("({name} {} {})", n(x), n(y))
                 }
             }
@@ -210,6 +215,7 @@ impl Writer<'_> {
                     self.open = true;
                     self.call(&format!("open_mul_{p}_{q}"), &[*x, *y], sort)
                 } else {
+                    self.hard = true;
                     format!("(bvmul ((_ zero_extend {q}) {}) ((_ zero_extend {p}) {}))", n(x), n(y))
                 }
             }
@@ -289,10 +295,16 @@ pub type Timed = (Result<Answer, Failure>, u64);
 pub struct Solver {
     pub program: PathBuf,
     pub time: Duration,
+    /// For everything that is asked at the same time together.
     pub memory_mb: u64,
 }
 
 const MAX_OUTPUT: u64 = 16 << 20;
+/// What a question seldom takes more than, in megabytes, and what one takes that multiplies bit by bit.
+const ROOM: u64 = 600;
+const ROOM_IF_HARD: u64 = 1500;
+/// z3 says so only on its error output.
+const NOTHING: &str = "the solver ended without an answer, most likely for lack of memory";
 
 /// Finds z3: `MANTIS_Z3` if it is set, else the first on the search path.
 pub fn find() -> Result<PathBuf, Failure> {
@@ -387,6 +399,7 @@ impl Solver {
             },
             "timeout" => Answer::Unknown("out of time".into()),
             "unknown" => Answer::Unknown("the solver gave up".into()),
+            "" => Answer::Unknown(NOTHING.into()),
             other if other.contains("error") && !other.contains("memory") => {
                 return Err(Failure(format!(
                     "z3 does not accept the question: {}",
@@ -399,10 +412,18 @@ impl Solver {
 
     /// Asks several questions at once and gives the answers in order.
     pub fn ask_all(&self, scripts: &[Script], time: Duration) -> Vec<Timed> {
+        // Half of the machine at most: people work on it.
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4);
+        let room = if scripts.iter().any(|s| s.hard) { ROOM_IF_HARD } else { ROOM };
+        self.ask_shared(cores.min(scripts.len()).min((self.memory_mb / room) as usize).max(1), scripts, time)
+    }
+
+    /// Asks so many at the same time. Each gets its part of the memory, so that together they take no more than one
+    /// alone may. What does not get by with that is asked again, alone and with all of it.
+    fn ask_shared(&self, workers: usize, scripts: &[Script], time: Duration) -> Vec<Timed> {
+        let part = Solver { memory_mb: self.memory_mb / workers as u64, ..self.clone() };
         let next = std::sync::atomic::AtomicUsize::new(0);
         let slots: Vec<std::sync::Mutex<Option<Timed>>> = scripts.iter().map(|_| std::sync::Mutex::new(None)).collect();
-        // Half of the machine at most: people work on it, and the solver wants memory too.
-        let workers = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4).min(scripts.len());
         std::thread::scope(|s| {
             for _ in 0..workers {
                 s.spawn(|| {
@@ -410,7 +431,7 @@ impl Solver {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let Some(script) = scripts.get(i) else { break };
                         let start = Instant::now();
-                        let r = self.ask(script, time);
+                        let r = part.ask(script, time);
                         if let Ok(mut slot) = slots[i].lock() {
                             *slot = Some((r, start.elapsed().as_millis() as u64));
                         }
@@ -418,12 +439,17 @@ impl Solver {
                 });
             }
         });
-        slots
-            .into_iter()
-            .map(|m| {
-                m.into_inner().ok().flatten().unwrap_or((Err(Failure("a question to the solver was lost".into())), 0))
-            })
-            .collect()
+        let answers = slots.into_iter().map(|m| {
+            m.into_inner().ok().flatten().unwrap_or((Err(Failure("a question to the solver was lost".into())), 0))
+        });
+        let again = |((r, ms), script): (Timed, &Script)| {
+            if workers == 1 || !matches!(&r, Ok(Answer::Unknown(why)) if why == NOTHING) {
+                return (r, ms);
+            }
+            let start = Instant::now();
+            (self.ask(script, time), ms + start.elapsed().as_millis() as u64)
+        };
+        answers.zip(scripts).map(again).collect()
     }
 }
 
@@ -453,7 +479,7 @@ mod tests {
     use crate::eval::{Eval, Model, Val};
     use crate::facts::Facts;
     use crate::rng::Rng;
-    use crate::term::mask;
+    use crate::term::{mask, pow2};
 
     fn solver() -> Solver {
         Solver { program: find().expect("z3"), time: Duration::from_secs(20), memory_mb: 2000 }
@@ -506,6 +532,21 @@ mod tests {
         let s = script(&a, &[a.eq(a.add_n(x, 5), a.word(3))], Mode::Exact, true);
         let Answer::Sat(m) = solver().ask(&s, Duration::from_secs(10)).unwrap() else { panic!("no model") };
         assert_eq!(m[&x], mask(256) - 1u8);
+    }
+
+    /// Several questions have the memory of one between them. What needs more than its part still gets an answer.
+    #[test]
+    fn memory_is_shared_and_not_multiplied() {
+        // To write this out bit by bit takes about 170 megabytes. Then it is plain: an even number has no odd multiple.
+        let a = Arena::new();
+        let (x, y) = (a.var("x", Sort::Bv(192)), a.var("y", Sort::Bv(192)));
+        let odd = a.big(pow2(380) + 12345u32, 384);
+        let asserts = [a.eq(a.prod(x, y), odd), a.eq(a.extract(0, 0, x), a.num(0, 1))];
+        let scripts: Vec<Script> = (0..3).map(|_| script(&a, &asserts, Mode::Exact, false)).collect();
+        assert!(scripts.iter().all(|s| s.hard));
+        let (time, with) = (Duration::from_secs(20), |memory_mb| Solver { memory_mb, ..solver() });
+        assert_eq!(with(64).ask(&scripts[0], time), Ok(Answer::Unknown(NOTHING.into())));
+        assert!(with(640).ask_shared(10, &scripts, time).iter().all(|r| r.0 == Ok(Answer::Unsat)));
     }
 
     /// The facts about products are true: for five-bit words, for all of them, with the solver's own product.

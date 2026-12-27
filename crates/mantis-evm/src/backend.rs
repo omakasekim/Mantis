@@ -386,9 +386,10 @@ fn evidence(all: &[(&Block, Report)], program: &Program, read: &Read) -> BTreeMa
     files.insert("bytecode.txt".into(), disassemble(&program.code, read.file.fork));
     files.insert(
         "check.sh".into(),
-        "#!/bin/sh\n# Asks z3 every question again. Each must be answered with unsat.\ncd \"$(dirname \"$0\")\" || exit 1\n\
+        "#!/bin/sh\n# Asks z3 every question again. Each must be answered with unsat.\n\
+         # MANTIS_Z3 names another z3, MANTIS_MEMORY how many megabytes it may take.\ncd \"$(dirname \"$0\")\" || exit 1\n\
          z3=${MANTIS_Z3:-z3}\nbad=0\ncount=0\nfor f in smt/*.smt2; do\n  [ -e \"$f\" ] || continue\n  count=$((count + 1))\n  \
-         r=$(\"$z3\" -T:600 \"$f\" 2>&1)\n  if [ \"$r\" != unsat ]; then\n    echo \"$f: $r\"\n    bad=$((bad + 1))\n  fi\ndone\n"
+         r=$(\"$z3\" -T:600 \"-memory:${MANTIS_MEMORY:-4096}\" \"$f\" 2>&1)\n  if [ \"$r\" != unsat ]; then\n    echo \"$f: $r\"\n    bad=$((bad + 1))\n  fi\ndone\n"
             .to_string()
             + &format!(
                 "if [ \"$count\" -ne {} ]; then\n  echo \"$count questions, but there should be {}\"\n  exit 1\nfi\n\
@@ -556,6 +557,13 @@ fn about_part(p: &crate::block::Part, solver: &Solver) -> Result<Result<Vec<Stri
     if b.reverts.is_empty() && b.may_revert.is_empty() {
         w.push(format!(
             "{name}: it must never revert, whatever the arguments and the value sent. Say `reverts when` if it should."
+        ));
+    }
+    if !b.requires.is_empty() {
+        let r: Vec<String> = b.requires.iter().map(|e| e.to_string()).collect();
+        w.push(format!(
+            "{name}: nothing is said about calls for which not {}. If they have to fail, say so with `reverts when`.",
+            r.iter().map(|e| format!("({e})")).collect::<Vec<_>>().join(" && ")
         ));
     }
     if !meant && b.ensures.is_empty() {
