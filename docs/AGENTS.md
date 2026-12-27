@@ -155,7 +155,9 @@ project, or with `mantis -C FOLDER mcp`. For a client that is configured with JS
 | `propose_spec_change` | Writes down for a person what is wrong with the specification. Changes nothing |
 | `get_run_report` | What the last run of `mantis prove` has tried |
 
-A candidate is given as `files` (path to text) or as `folder`, a folder in the project. `mantis schema mcp` prints the exact
+A candidate is given as `files` (path to text) or as `folder`, a folder in the project. If `get_task` names `given_code`, that
+file of the specification has the code, a candidate brings only the proof, and the empty one (`"files": {}`) shows what is
+open. `mantis schema mcp` prints the exact
 schemas; arguments that are not in them are refused. No tool approves or changes a specification.
 
 A result comes as `structuredContent` and as the same JSON in a text. `proved` from `verify_file` is about the approved

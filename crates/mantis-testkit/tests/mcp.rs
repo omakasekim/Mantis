@@ -86,6 +86,15 @@ fn a_session() {
     assert_eq!(c.call("query_lemma_db", json!({"query": "add"})).unwrap(), json!({"lemmas": []}));
     p.candidate("mine", "f = (x + y) % 256");
     assert_eq!(c.call("verify_file", json!({"folder": "mine"})).unwrap()["verdict"], "proved");
+    let nothing = json!({"files": {}});
+    assert_eq!(t["given_code"], Value::Null);
+    assert_eq!(c.call("verify_file", nothing.clone()).unwrap()["verdict"], "rejected");
+
+    std::fs::write(p.path("p/spec/code.toy"), "f = (x + y) % 256\n").unwrap();
+    p.approve();
+    assert_eq!(c.call("get_task", json!({})).unwrap()["given_code"], "code.toy");
+    assert_eq!(c.call("verify_file", nothing).unwrap()["verdict"], "proved");
+    assert_eq!(c.call("verify_file", file("f = 0")).unwrap()["verdict"], "rejected");
 }
 
 #[test]

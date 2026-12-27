@@ -154,7 +154,12 @@ pub fn line(s: &str, max: usize) -> String {
     if s.chars().count() <= max { s } else { s.chars().take(max.saturating_sub(1)).collect::<String>() + "…" }
 }
 
-/// The bytes of a text that is nothing but hexadecimal digits, and too many of them for anybody to read.
+/// What is shown for a text that is nothing but hexadecimal digits, and too many of them for anybody to read.
+pub fn bytecode(text: &str) -> Option<String> {
+    let code = digits_only(text)?;
+    Some(format!("{} bytes of bytecode, SHA-256 {}", code.len(), mantis_core::sha256(&code)))
+}
+
 pub fn digits_only(text: &str) -> Option<Vec<u8>> {
     let all: Vec<u8> = text.trim().trim_start_matches("0x").bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if all.len() < 128 || !all.len().is_multiple_of(2) || !all.iter().all(u8::is_ascii_hexdigit) {

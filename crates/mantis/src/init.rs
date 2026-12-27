@@ -89,7 +89,7 @@ axioms = []
 
 [limits]
 check_time = "120s"     # for one question to a solver, or one run of a checker
-check_memory_mb = {}
+check_memory_mb = {}  # for all programs of a check together
 checks = 1              # at the same time
 retries = 12            # failures of one obligation in a branch
 attempts = 40           # answers of one branch

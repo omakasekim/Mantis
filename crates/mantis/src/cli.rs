@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
-use mantis_core::{Backend, Candidate, Failure, Limits, Task, Verdict, sha256};
+use mantis_core::{Backend, Candidate, Failure, Limits, Task, Verdict};
 use mantis_lemmas::{Entry, Kind, Store, lemmas_in};
 use serde_json::{Value, json};
 
@@ -18,7 +18,7 @@ use crate::log::{Blobs, EVENTS, Event, Log, Outcome, read_events};
 use crate::project::{Approval, CANDIDATE, CONFIG, Pinned, Project, home, parse_duration};
 use crate::prove::{Finish, Run, State, new_id};
 use crate::report::{Report, items, short_evidence};
-use crate::util::{Files, clean, digits_only, iso, line, now_ms, read_text, read_tree, write_atomic, write_tree};
+use crate::util::{Files, bytecode, clean, iso, line, now_ms, read_text, read_tree, write_atomic, write_tree};
 use crate::verify::{self, Room, plural};
 use crate::{draft, init, mcp, proc};
 
@@ -89,7 +89,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Make a project, from an example or empty
+    /// Make a project: from an example, for code that is there already, or empty
     Init(InitArgs),
     /// Say what is installed, what is missing and how to get it
     Doctor {
@@ -616,8 +616,8 @@ fn show_task(p: &Pinned) {
         out(&format!("Axioms a proof may use without showing them: {}\n", clean(&p.axioms.join(", "))));
     }
     for (path, text) in &t.spec {
-        if let Some(code) = digits_only(text) {
-            out(&format!("\n--- {path}\n{} bytes of bytecode, SHA-256 {}\n", code.len(), sha256(&code)));
+        if let Some(code) = bytecode(text) {
+            out(&format!("\n--- {path}\n{code}\n"));
             continue;
         }
         out(&format!("\n--- {path}\n{}", clean(text)));

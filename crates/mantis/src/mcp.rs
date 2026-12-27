@@ -39,9 +39,9 @@ fn object(properties: Value, required: &[&str]) -> Value {
 pub fn tools(goals: bool) -> Value {
     let files = json!({
         "type": "object",
-        "description": "The candidate: path to the whole text of each file. Give this or `folder`.",
-        "additionalProperties": {"type": "string"},
-        "minProperties": 1
+        "description": "The candidate: path to the whole text of each file. Give this or `folder`. If get_task names `given_code`, \
+                        {} asks what the checker says of that code alone.",
+        "additionalProperties": {"type": "string"}
     });
     let folder = json!({
         "type": "string",
@@ -254,6 +254,8 @@ impl Server {
                     "specification": pinned.task.spec,
                     "notes": pinned.task.notes,
                     "allowed_axioms": pinned.axioms,
+                    // The file of the specification that has the code, if a candidate brings only the proof.
+                    "given_code": verify::given(b, &pinned.task),
                     "how_to": b.brief(&pinned.task),
                 }))
             }

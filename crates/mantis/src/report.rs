@@ -10,7 +10,7 @@ use crate::judge::Judgement;
 use crate::log::{Alarm, Blobs, Event, Outcome};
 use crate::project::Pinned;
 use crate::prove::State;
-use crate::util::{Files, clean, iso, line};
+use crate::util::{Files, bytecode, clean, iso, line};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Report {
@@ -278,7 +278,10 @@ impl Report {
         d.title(2, "Specification");
         for (p, t) in &self.spec {
             d.title(3, p);
-            d.code(t);
+            match bytecode(t) {
+                Some(b) => d.text(&b),
+                None => d.code(t),
+            }
         }
         if !self.candidate.is_empty() {
             d.title(
