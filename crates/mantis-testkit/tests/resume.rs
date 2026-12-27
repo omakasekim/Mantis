@@ -25,14 +25,27 @@ fn over(p: &Project) -> bool {
 
 #[test]
 fn killed_after_each_event() {
-    for (role, code) in [("learn", 0), ("axiom", 3), ("blame", 3), ("repeat", 1)] {
-        let whole = Project::new(&agent(&[role], ""));
+    let (hard, wrong) = (Some("f = (x + y) % 256\nneeds a lemma\n"), Some("f = x + y\n"));
+    for (role, given, code) in [
+        ("learn", None, 0),
+        ("axiom", None, 3),
+        ("blame", None, 3),
+        ("repeat", None, 1),
+        ("lemma", hard, 0),
+        ("blame-code", hard, 3),
+        ("crash", wrong, 3),
+    ] {
+        let new = || match given {
+            Some(code) => Project::given(code, &agent(&[role], "")),
+            None => Project::new(&agent(&[role], "")),
+        };
+        let whole = new();
         whole.run(&["prove"]).is(code);
         let expected = outcome(&whole);
         let mut n = 0;
         loop {
             n += 1;
-            let p = Project::new(&agent(&[role], ""));
+            let p = new();
             let first = output(p.command(&["prove"]).env("MANTIS_TEST_CRASH_AFTER", n.to_string()));
             if first.code != -1 {
                 first.is(code);
@@ -45,7 +58,8 @@ fn killed_after_each_event() {
             // The number of the same attempt, the same candidates, no attempt lost or given twice.
             assert_eq!(outcome(&p), expected, "{role}, killed after event {n}");
         }
-        assert!(n > 4, "{role}: {n}");
+        // A run in which nobody is asked has three events.
+        assert!(n > if given == wrong { 3 } else { 4 }, "{role}: {n}");
     }
 }
 

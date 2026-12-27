@@ -100,12 +100,8 @@ fn blaming_the_specification_calls_a_person_and_changes_nothing() {
 
 #[test]
 fn code_that_is_given_stays_and_nobody_is_asked_in_vain() {
-    let with = |code: &str, roles: &[&str]| {
-        let p = Project::new(&roles.iter().map(|r| agent(&[r], "")).collect::<String>());
-        std::fs::write(p.path("p/spec/code.toy"), code).unwrap();
-        p.approve();
-        p
-    };
+    let with =
+        |code: &str, roles: &[&str]| Project::given(code, &roles.iter().map(|r| agent(&[r], "")).collect::<String>());
     let attempts = |p: &Project| p.report()["run"]["branches"][0]["attempts"].as_u64().unwrap();
     let (right, wrong) = ("f = (x + y) % 256\n", "f = x + y\n");
     let hard = &format!("{right}needs a lemma\n");

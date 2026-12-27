@@ -52,6 +52,14 @@ impl Project {
         p
     }
 
+    /// One whose code is given.
+    pub fn given(code: &str, rest: &str) -> Project {
+        let p = Project::new(rest);
+        std::fs::write(p.path("p/spec/code.toy"), code).unwrap();
+        p.approve();
+        p
+    }
+
     pub fn path(&self, below: &str) -> PathBuf {
         self.folder.path().join(below)
     }

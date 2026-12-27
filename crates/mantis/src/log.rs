@@ -90,7 +90,7 @@ pub enum Event {
         forbidden: Option<String>,
         /// The code is a part of the specification, and `refuted` is a run in which it breaks the rest of it. So no
         /// proof can exist.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         given_is_wrong: bool,
         /// The first obligation that is false, and for what.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -222,6 +222,10 @@ impl Log {
         }
         let mut text = Vec::new();
         (&file).take(MAX_LOG).read_to_end(&mut text).map_err(say)?;
+        if text.len() as u64 == MAX_LOG {
+            // What follows would be taken for a torn line and cut off.
+            return Err(format!("{}: too long for a transcript", path.display()));
+        }
         let Transcript { events, whole, head: prev } =
             read_events(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         if whole < text.len() {
