@@ -346,6 +346,34 @@ fn names_of_a_function_in_a_loop_only_it_reaches() {
     refused(spec, &asm(""), "`xs` is a parameter of `f`");
 }
 
+/// A word at the last offsets there are does not go on at the beginning of memory. If it did in one place and not in
+/// another, an invariant about it would say something of the first word that is false.
+#[test]
+fn a_word_at_the_end_of_all_offsets() {
+    let asm = |inv: &str| {
+        format!(
+            "PUSH 36 CALLDATALOAD PUSH0 MSTORE PUSH 10
+             x:
+               @invariant stack[0] <= 10
+               {inv}
+               @decreases stack[0]
+             DUP1 ISZERO PUSH e JUMPI DUP1 DUP1 PUSH 5 SHL MSTORE PUSH 1 SWAP1 SUB PUSH x JUMP
+             e: PUSH 32 PUSH0 RETURN"
+        )
+    };
+    let f = "function f(uint256 a, uint256 v) returns (uint256 r)\n";
+    refused(
+        &format!("{f}  ensures a != 2**256 - 16 ==> r == v\n  ensures a == 2**256 - 16 ==> r < 2**128"),
+        &asm("@invariant a == 2**256 - 16 ==> memory.word(a) == 0
+              @invariant a != 2**256 - 16 ==> memory.word(0) == v"),
+        "ensures 2",
+    );
+    proved(
+        &format!("{f}  ensures r == v"),
+        &asm("@invariant memory.word(0) == v && memory.word(2**64 - 1) == 0 && memory.byte(2**256 - 1) == 0"),
+    );
+}
+
 /// "For all" and "there is" across the rounds of a loop.
 #[test]
 fn statements_about_all_elements() {

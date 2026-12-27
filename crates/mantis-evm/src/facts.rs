@@ -373,7 +373,7 @@ impl Facts<'_> {
 
     fn zero_beyond(&self, b: &Bounded, arr: T, off: T, n: u32) -> T {
         let a = self.arena;
-        if let Some(o) = a.as_u64(off)
+        if let Some(o) = a.as_offset(off)
             && o + u64::from(n) <= b.least
         {
             return a.bool(true);

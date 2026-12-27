@@ -445,6 +445,11 @@ impl Arena {
         self.as_const(t).and_then(|v| low64(&v))
     }
 
+    /// The number if it is so small that lengths can be added to it without care.
+    pub fn as_offset(&self, t: T) -> Option<u64> {
+        self.as_u64(t).filter(|v| *v < 1 << 62)
+    }
+
     pub fn as_bool(&self, t: T) -> Option<bool> {
         match &*self.node(t) {
             Node::Bool(b) => Some(*b),
@@ -1076,15 +1081,16 @@ impl Arena {
         if ranges.is_empty() { prev } else { self.mk(Node::MemMix(fresh, prev, ranges)) }
     }
 
-    /// `n` bytes from `off` on. No offset in a proof comes near 2^256, see the bounds on memory and calldata.
+    /// `n` bytes from `off` on. They must not go on at 0 after the last number there is: whoever comes here has made
+    /// sure that the offset is not so large, or that the value does not matter if it is.
     pub fn read(&self, arr: T, off: T, n: u32) -> T {
         let mut arr = arr;
-        let at = self.as_u64(off);
+        let at = self.as_offset(off);
         loop {
             match &*self.node(arr) {
                 Node::Zeros => return self.num(0, 8 * n),
                 Node::Data(d) => {
-                    if let Some(at) = at {
+                    if let Some(at) = self.as_u64(off) {
                         let b: Vec<u8> = (0..u64::from(n))
                             .map(|i| at.checked_add(i).and_then(|k| d.get(k as usize)).copied().unwrap_or(0))
                             .collect();

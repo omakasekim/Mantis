@@ -159,6 +159,10 @@ impl<'a> Eval<'a> {
             }
             Node::Read(a, o, n) => {
                 let at = self.bv(*o)?;
+                if *n > 1 && &at + *n > pow2(256) {
+                    // For the solver they go on at 0. Whoever makes the term has to see to it that nothing depends on them.
+                    return Err(Undecided("bytes are read across the last offset"));
+                }
                 let mut r = BigUint::default();
                 for i in 0..*n {
                     r = (r << 8u8) | BigUint::from(self.byte(*a, &(&at + i))?);
@@ -605,6 +609,15 @@ mod tests {
             let t = a.read(mem, o, n);
             let want = BigUint::from_bytes_be(&real[at..at + n as usize]);
             assert_eq!(Eval::new(&a, &[], &model).bv(t), Ok(want), "round {round}");
+            // Far away nothing was written, and an offset near the end of 64 bits is one like the others.
+            for at in [pow2(62) - 8u8, pow2(64) - 16u8, pow2(64), pow2(255), pow2(256) - n] {
+                let t = a.read(mem, a.big(at.clone(), 256), n);
+                assert_eq!(Eval::new(&a, &[], &model).bv(t), Ok(BigUint::default()), "round {round}, at {at}");
+            }
+            if n > 1 {
+                let t = a.read(base, a.big(pow2(256) - n + 1u8, 256), n);
+                assert!(Eval::new(&a, &[], &model).bv(t).is_err(), "round {round}");
+            }
         }
     }
 

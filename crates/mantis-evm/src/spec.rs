@@ -1221,7 +1221,10 @@ impl<'s, 'a> Cx<'s, 'a> {
                     let Some(m) = self.now.memory else {
                         return fail(pos, "memory can be named only in the invariant of a loop, and not in `old`");
                     };
-                    return num(a.read(m, one()?, if f == "word" { 32 } else { 1 }));
+                    let (at, n) = (one()?, if f == "word" { 32 } else { 1 });
+                    // No run gets so far, so nothing is there. The bytes of a word near the end of all numbers would
+                    // go on at 0, and that is not how `read` takes it.
+                    return num(a.ite(a.fits(at, 64), a.read(m, at, n), a.num(0, 8 * n)));
                 }
                 ("returndata", "size" | "word" | "byte") => {
                     let Some((m, off, len)) = self.now.ret else {

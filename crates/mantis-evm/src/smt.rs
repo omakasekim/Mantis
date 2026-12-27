@@ -113,7 +113,7 @@ impl Writer<'_> {
         for t in terms {
             if let Node::Read(arr, off, n) = &*self.a.node(*t) {
                 let e = at.entry(*arr).or_insert_with(|| Some(BTreeSet::new()));
-                match (self.a.as_u64(*off), &mut *e) {
+                match (self.a.as_offset(*off), &mut *e) {
                     (Some(o), Some(set)) => {
                         set.insert(o);
                         set.insert(o + u64::from(*n));
@@ -235,7 +235,7 @@ impl Writer<'_> {
             Node::SExt(x, w) => format!("((_ sign_extend {}) {})", w - a.width(*x), n(x)),
             Node::Read(arr, off, len) => match (&*a.node(*arr), self.cuts.get(arr).cloned()) {
                 (Node::Var(id, _), Some(cuts)) => {
-                    let o = a.as_u64(*off).unwrap_or(0);
+                    let o = a.as_offset(*off).unwrap_or(0);
                     let end = o + u64::from(*len);
                     let i = cuts.partition_point(|c| *c < o);
                     let mut parts = vec![];

@@ -380,7 +380,7 @@ impl<'x> Maker<'x> {
             }
             Node::Read(arr, at, len) if *arr == self.part.spec.env.calldata && low == 0 => {
                 // Behind the selector, and not where a list says where it is.
-                let Some(at) = a.as_u64(*at).filter(|at| *at >= 4) else { return false };
+                let Some(at) = a.as_offset(*at).filter(|at| *at >= 4) else { return false };
                 let Some(bytes) = i.calldata.get_mut(at as usize..at as usize + *len as usize) else { return false };
                 bytes.copy_from_slice(&to_bytes(&v, *len as usize));
                 true

@@ -82,7 +82,8 @@ split into cases that together are all there are: its parts, two slots that are 
 the others. It counts as shown only if every case is.
 
 **Memory.** It is an array of bytes, zero at first. To touch a byte beyond 2^42 costs more gas than a 64-bit counter
-can hold, so it counts as a failure. For anything closer, enough gas is assumed.
+can hold, so it counts as a failure. For anything closer, enough gas is assumed. An invariant can name any offset; from
+2^64 on `memory.word` is zero, as nothing can be there.
 
 **Calldata.** Bytes beyond its end read as zero. A `function` is a call with the right selector, with enough bytes for
 all arguments, and with nothing in the bits an argument does not use. All other calldata belongs to `otherwise`. For
