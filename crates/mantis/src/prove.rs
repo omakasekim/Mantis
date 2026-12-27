@@ -185,7 +185,8 @@ impl State {
                     what.push_str(&format!("; open: {}", line(f, 100)));
                 }
                 if refuted.is_none() && !said.is_empty() {
-                    what.push_str(&format!(". {said}"));
+                    what.push_str(if what.ends_with('…') { " " } else { ". " });
+                    what.push_str(said);
                 }
                 if let Some(f) = forbidden {
                     what = format!("forbidden, {}", line(f, 200));
@@ -748,12 +749,12 @@ impl Work<'_> {
             candidate_hash,
             verdict: self.blobs.put_json(&verdict)?,
             proved,
-            failed,
-            total: obligations.len(),
             said: match &verdict {
-                Verdict::Rejected { feedback, .. } => line(feedback, 200),
+                Verdict::Rejected { feedback, .. } => first_words(feedback, &failed),
                 _ => String::new(),
             },
+            failed,
+            total: obligations.len(),
             millis: now_ms().saturating_sub(began),
             refuted,
             judgement,
@@ -774,6 +775,15 @@ impl Work<'_> {
         *free -= 1;
         Ok(Turn { count: &self.checks, free: &self.free })
     }
+}
+
+/// What the checker says first, for the one line that a run says about an attempt. That line names what is open, so it
+/// is not named again.
+fn first_words(feedback: &str, failed: &[String]) -> String {
+    let all = line(feedback, usize::MAX);
+    let named = failed.first().map(|f| line(f, usize::MAX)).filter(|f| !f.is_empty());
+    let after = named.and_then(|f| all.find(&f).filter(|at| *at < 40).map(|at| all[at + f.len()..].trim()));
+    line(after.filter(|a| !a.is_empty()).unwrap_or(&all), 200)
 }
 
 /// The right to run one check.
@@ -869,4 +879,21 @@ pub fn call(
     }
     // Models are paid for what they say before they fail, too.
     Err(CallFailed { why, tokens: tokens(&text), millis: e.millis })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_open_is_named_once() {
+        let name = "mul(uint256): it reverts only when a * b >= 2 ** 256".to_string();
+        let said = first_words(&format!("not shown: {name}\n  the way there: mul > fail\n"), &[name.clone()]);
+        assert_eq!(said, "the way there: mul > fail");
+        // Nothing but the name, another text, no name at all: then it stays as it is.
+        assert_eq!(first_words(&format!("not shown: {name}"), &[name.clone()]), format!("not shown: {name}"));
+        assert_eq!(first_words("error: timeout", &[name]), "error: timeout");
+        assert_eq!(first_words("error: timeout", &[]), "error: timeout");
+        assert_eq!(first_words(&"x".repeat(500), &[]).chars().count(), 200);
+    }
 }
