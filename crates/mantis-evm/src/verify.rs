@@ -8,7 +8,7 @@ use mantis_core::{Counterexample, Failure, Obligation, Outcome};
 use num_bigint::BigUint;
 
 use crate::asm::Program;
-use crate::block::{Judgement, Part};
+use crate::block::{FAILS, Judgement, Part, always};
 use crate::eval::{Eval, Model, Val};
 use crate::exec::{End, Exec, Goal, Kind, Path, Stop};
 use crate::fuzz::fuzz_part;
@@ -138,6 +138,17 @@ fn check_part(part: &Part, program: &Program, solver: &Solver) -> Result<Report,
             g.name = format!("{} (way {n})", g.name);
         }
     }
+    // Where it may fail whatever it is, there is nothing to show when it does. That is said once.
+    let failing: Vec<&End> = ends.iter().filter(|e| e.kind != Kind::Success).collect();
+    let name = match (always(&block.reverts), always(&block.may_revert)) {
+        (true, _) if failing.len() == ends.len() => Some(FAILS),
+        (false, true) => Some("it may always fail"),
+        _ => None,
+    };
+    if let (Some(name), Some(e), true) = (name, failing.first(), report.refused.is_empty()) {
+        let name = format!("{name} ({} way{})", failing.len(), if failing.len() == 1 { "" } else { "s" });
+        goals.push(Goal { name, hyps: vec![], goal: a.bool(true), path: e.path.clone() });
+    }
     let start = Path::clone(&match (ends.first(), goals.first()) {
         (Some(e), _) => e.path.clone(),
         (None, Some(g)) => g.path.clone(),
@@ -252,7 +263,11 @@ fn at_end(part: &Part, program: &Program, end: &End, report: &mut Report) -> Par
     let all = part.statements(success, p.state, end.ret, p.logs.as_deref())?;
     Ok(all
         .into_iter()
-        .map(|(name, goal)| Goal { name: format!("{name}, {how}"), hyps: p.conds.clone(), goal, path: p.clone() })
+        .map(|(name, goal)| {
+            let name =
+                if name == FAILS { format!("{name}, so no run returns at {place}") } else { format!("{name}, {how}") };
+            Goal { name, hyps: p.conds.clone(), goal, path: p.clone() }
+        })
         .collect())
 }
 

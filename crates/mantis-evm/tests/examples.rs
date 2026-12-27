@@ -48,6 +48,10 @@ fn example(name: &str) {
                 for o in &p.obligations {
                     println!("{:>6} ms  {}", o.millis, o.name);
                 }
+                // All other calls have to fail, and that has one line, however many ways there are.
+                let others = p.obligations.iter().filter(|o| o.name.starts_with("every other call: it always fails ("));
+                assert_eq!(others.count(), 1);
+                assert!(p.obligations.iter().all(|o| !o.name.contains("when true")));
                 assert_eq!(Evm.fuzz(&task, &c, 600, 5, &limits()).unwrap(), None);
             }
             Verdict::Rejected { obligations, feedback } => {

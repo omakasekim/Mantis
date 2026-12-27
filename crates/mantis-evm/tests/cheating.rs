@@ -94,6 +94,19 @@ fn doing_nothing_and_failing_always() {
     refused(STOPS, "PUSH 1 PUSH0 RETURN", "ensures 1");
     // Code that is over ends as with STOP.
     proved(STOPS, "PUSH0 POP");
+    // What is allowed whatever the call is has one line, and what is not has the place.
+    let one = |v: Verdict| match v {
+        Verdict::Proved(p) => match &p.obligations[..] {
+            [o] => o.name.clone(),
+            all => panic!("{all:?}"),
+        },
+        v => panic!("{v:?}"),
+    };
+    let ways = "CALLDATASIZE PUSH x JUMPI PUSH0 PUSH0 REVERT x: INVALID";
+    let check = |spec: &str, asm: &str| check(spec, &[("code.easm", asm)]);
+    assert_eq!(one(check("entry e\n  reverts", ways)), "e (any calldata): it always fails (2 ways)");
+    assert_eq!(one(check("entry e\n  may revert", "INVALID")), "e (any calldata): it may always fail (1 way)");
+    refused("entry e\n  reverts", "CALLDATASIZE PUSH x JUMPI STOP x: INVALID", "it always fails, so no run returns at");
 }
 
 #[test]

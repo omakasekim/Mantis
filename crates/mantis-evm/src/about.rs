@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use mantis_core::Failure;
 use num_bigint::BigUint;
 
-use crate::block::{End, FRAME, Part, any_end, short, show, show_bytes};
+use crate::block::{End, FRAME, Part, always, any_end, short, show, show_bytes};
 use crate::eval::{Eval, Model, Val};
 use crate::facts::Facts;
 use crate::fuzz::{MadeUp, calls};
@@ -83,9 +83,9 @@ pub fn about_part(p: &Part, solver: &Solver, first: bool, time: Duration) -> Res
         None => {}
     }
     let fails = a.or(&[p.must_revert, p.may_revert]);
-    let always = a.as_bool(fails) == Some(true);
-    let meant = b.reverts.iter().any(|e| e.kind == Kind::Bool(true));
-    if !meant && (always || (a.as_bool(fails).is_none() && about.ask(&p.hyps, fails)? == Answer::Unsat)) {
+    let plain = a.as_bool(fails) == Some(true);
+    let meant = always(&b.reverts);
+    if !meant && (plain || (a.as_bool(fails).is_none() && about.ask(&p.hyps, fails)? == Answer::Unsat)) {
         w.push(format!(
             "{name}: code that always reverts would do. Say `reverts when` for what must fail, and nothing else may."
         ));

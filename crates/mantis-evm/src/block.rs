@@ -54,6 +54,14 @@ pub type End = (State, (T, T, T));
 /// The name of the statement that nothing else has changed.
 pub const FRAME: &str = "only what `modifies` names has changed";
 
+/// The name of the statement of `reverts` alone, which has no condition that could be named.
+pub const FAILS: &str = "it always fails";
+
+/// Whether one of them is `true` as it is written.
+pub fn always(conditions: &[Expr]) -> bool {
+    conditions.iter().any(|e| e.kind == Kind::Bool(true))
+}
+
 /// How a run compares with the specification.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Judgement {
@@ -206,7 +214,10 @@ impl<'s, 'a> Part<'s, 'a> {
                     format!("it reverts only when {}", all.join(" || "))
                 }
             };
-            out.push((name, a.or(&[self.must_revert, self.may_revert])));
+            // Where it may fail always there is nothing to show when it does.
+            if !always(&b.reverts) && !always(&b.may_revert) {
+                out.push((name, a.or(&[self.must_revert, self.may_revert])));
+            }
             for (i, e) in b.ensures_revert.iter().enumerate() {
                 out.push((format!("ensures on revert {}: {}", i + 1, short(e)), cx.truth(e)?));
             }
@@ -215,7 +226,8 @@ impl<'s, 'a> Part<'s, 'a> {
         let cx = self.at_end((post, ret));
         if !b.reverts.is_empty() {
             let all: Vec<String> = b.reverts.iter().map(short).collect();
-            out.push((format!("it reverts when {}", all.join(" || ")), a.not(self.must_revert)));
+            let name = if always(&b.reverts) { FAILS.into() } else { format!("it reverts when {}", all.join(" || ")) };
+            out.push((name, a.not(self.must_revert)));
         }
         if let Call::Function { returns, .. } = &b.call {
             let mut form = vec![a.eq(len, a.word(32 * returns.len() as u64))];
