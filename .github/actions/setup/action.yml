@@ -53,7 +53,9 @@ runs:
           "https://github.com/leanprover/elan/releases/download/$ELAN/elan-$triple.tar.gz"
         echo "$sum  elan.tar.gz" | shasum -a 256 -c -
         tar -xzf elan.tar.gz
+        # A default toolchain alone would be fetched by the first call of `lean`, and Mantis makes none.
         ./elan-init -y --default-toolchain "$LEAN"
+        "$HOME/.elan/bin/elan" toolchain install "$LEAN"
         echo "$HOME/.elan/bin" >>"$GITHUB_PATH"
 
     # From PyPI, because the archives of the z3 project need a newer glibc than these computers have.
