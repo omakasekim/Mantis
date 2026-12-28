@@ -193,21 +193,19 @@ command = ["agy", "--mode", "plan", "--sandbox", "-p", "{prompt}"]
 
 `mantis prove` asks it, checks its answer, and asks again with what was wrong, until there is a proof or a limit is reached. This
 is a run with a Gemini model on the example `verus/varint`, numbers in LEB128 with a proof that decoding gives back what was
-encoded. The first answer did not compile, the second one lacked a step in the proof:
+encoded. The first answer lacked a step in the proof of one lemma:
 
 ```
 $ mantis prove
-run 20261227-124539412-25a4 for the task b9a5e4eed7dd2904
+run 20261227-234457153-c119 for the task b9a5e4eed7dd2904
 1 branch; protection: the project was read-only for the agents (sandbox-exec)
-[gemini] 1: asked, about 1283 tokens
-[gemini] 1: 0 of 1 proved; open: Verus accepts the file. error[E0308]: mismatched types --> solution.rs:236:29 | 236 | (x - con…
-[gemini] 2: asked, about 8111 tokens
-[gemini] 2: 0 of 3 proved; open: root::solution::lemma_bytes_build. error: assert_nonlinear_by: resource limit (rlimit) exceede…
-[gemini] 3: asked, about 7526 tokens
-[gemini] 3: proved
+[gemini] 1: asked, about 857 tokens
+[gemini] 1: 13 of 14 proved; open: root::solution::lemma_bytes_prefix_decompose. error: postcondition not satisfied --> solutio…
+[gemini] 2: asked, about 4554 tokens
+[gemini] 2: proved
 
-Proved: gemini found it in attempt 3, after 3 attempts and about 34986 tokens.
-10 lemmas kept for later proofs.
+Proved: gemini found it in attempt 2, after 2 attempts and about 12683 tokens.
+7 lemmas kept for later proofs.
 The candidate is in /…/verus-varint/candidate. `mantis bundle` packs it with its proof.
 ```
 
@@ -242,6 +240,22 @@ $ mantis spec accept
 $ mantis spec approve
 $ mantis check
 …
+proved   transferFrom(address,address,uint256): ensures 1: ok, on return at pc 0xbb
+proved   transferFrom(address,address,uint256): ensures 2: (to != from) ==> (balanceOf[from] == (old(balanceOf[from]) - value))…
+proved   transferFrom(address,address,uint256): ensures 3: (to != from) ==> (balanceOf[to] == (old(balanceOf[to]) + value)), on…
+proved   transferFrom(address,address,uint256): ensures 4: (to == from) ==> (balanceOf[to] == old(balanceOf[to])), on return at…
+proved   transferFrom(address,address,uint256): ensures 5: (allowed == ((2 ** 256) - 1)) ==> (allowance[from][caller] == allowe…
+proved   transferFrom(address,address,uint256): ensures 6: (allowed != ((2 ** 256) - 1)) ==> (allowance[from][caller] == (allow…
+proved   transferFrom(address,address,uint256): invariant of the contract: sum(balanceOf) == totalSupply, on return at pc 0xbb
+…
+
+Proved: code.hex, the code that is given, does what the specification says.
+Task bc43177a27a761826a2735b33ce00d651159d4936768c8189f55791310c55305
+
+The claim leaves out:
+- The claim is about this bytecode, SHA-256 c6b6cf59f3f0ee31823604dc54f3f9d5a8362eb1fbd8d4d992fa598be6e6d791, run under the rul…
+- The call is given enough gas. A run that ends for lack of gas, or at an SSTORE with 2300 gas or less left, changes nothing an…
+…
 ```
 
 No agent wrote a proof here, because code without loops mostly needs nothing beside it. Loops need invariants, and
@@ -258,7 +272,7 @@ Rust cannot be taken as it is: with `verus` and `aeneas` the agent writes the pr
 
 ```
 $ mantis bundle --candidate candidate
-transfer.mantis: 31 files, 25 obligations proved.
+transfer.mantis: 31 files, 19 obligations proved.
 Whoever gets it checks it with
   mantis recheck --task-hash 2c965f1b8f6a74c7d61c9f47a2bffd63f2804f70f9a82e59e54a995b65c90ae6 transfer.mantis
 $ mantis recheck --task-hash 2c965f1b8f6a74c7d61c9f47a2bffd63f2804f70f9a82e59e54a995b65c90ae6 transfer.mantis

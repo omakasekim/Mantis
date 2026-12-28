@@ -193,8 +193,9 @@ project, and for each task an empty store of lemmas.
 | `aeneas`: mod-add | 1 |
 | `aeneas`: slices-equal | 3 |
 
-Those are 21 of 21, and an earlier series with twelve of them went the same way, with one to three answers. But these are small
-tasks and one model: enough to see that prompts, answers and feedback work, not enough to say how often it succeeds with yours.
+Those are 21 of 21. A series with twelve of them before it and one with six after it went the same way, with one to three answers.
+But these are small tasks and one model: enough to see that prompts, answers and feedback work, not enough to say how often it
+succeeds with yours.
 
 Beside the examples:
 
