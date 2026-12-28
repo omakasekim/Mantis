@@ -56,6 +56,9 @@ specification and ends with 3, because a perfect proof of the wrong claim is the
   variables, and a relative path in any of these is not followed. A specification or a proof in Lean can have code in it that
   runs while it is checked. The sandbox holds it, and where `mantis doctor` finds no sandbox, do not check what you do not
   trust. An approval that comes with such a project is not yours: read the specification.
+- **A project in a folder above.** Mantis finds the project from any folder in it, and above yours there may be a place where
+  everybody can write, such as `/tmp`. So `mantis prove` and `mantis spec draft` start nothing if the folder of the project or
+  its `mantis.toml` belongs to another user, unless you name that folder: `mantis -C FOLDER prove`.
 - **The approval is a file.** Whoever can write to the project can also write an approval. It shows what was approved, it
   does not prove who did it. So a run is safe from its agents through `protect` and the comparison after each answer; for
   everything later, compare the hash with one that you have written down elsewhere, or keep the project in git.

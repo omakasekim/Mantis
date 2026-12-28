@@ -61,6 +61,13 @@ pub enum Spot {
 pub struct Tools {
     pub backends: Vec<Arc<dyn Backend>>,
     pub goals: Vec<Arc<dyn Goals>>,
+    /// Who runs Mantis, see `Project::may_start`.
+    pub user: u32,
+}
+
+/// The user that this program runs as.
+pub fn user() -> u32 {
+    rustix::process::geteuid().as_raw()
 }
 
 impl Tools {
@@ -443,10 +450,14 @@ fn run(cli: Cli, tools: Tools) -> Result<u8, String> {
     match cli.command {
         Command::Init(a) => make(&here, a, &tools),
         Command::Doctor { json } => look(&here, cli.project.is_some(), json, &tools),
-        Command::Spec(c) => spec(&here, c, &tools),
+        Command::Spec(c) => spec(&here, cli.project.as_deref(), c, &tools),
         Command::Check(a) => check(&project()?, a, &tools),
         Command::Fuzz(a) => fuzz(&project()?, a, &tools),
-        Command::Prove(a) => prove(project()?, a, &tools),
+        Command::Prove(a) => {
+            let p = project()?;
+            p.may_start(cli.project.as_deref(), tools.user)?;
+            prove(p, a, &tools)
+        }
         Command::Runs { json } => runs(&project()?, json),
         Command::Report(a) => report(&project()?, a),
         Command::Bundle(a) => make_bundle(&project()?, a, &tools),
@@ -665,7 +676,7 @@ fn show_task(p: &Pinned) {
     out("\n");
 }
 
-fn spec(here: &Path, c: SpecCommand, tools: &Tools) -> Result<u8, String> {
+fn spec(here: &Path, named: Option<&Path>, c: SpecCommand, tools: &Tools) -> Result<u8, String> {
     if let SpecCommand::Guide { backend: Some(b) } = &c {
         return guide(tools, b);
     }
@@ -709,6 +720,7 @@ fn spec(here: &Path, c: SpecCommand, tools: &Tools) -> Result<u8, String> {
         }
         SpecCommand::Approve { hash, by } => approve(tools, &p, hash, by),
         SpecCommand::Draft { wish, sources, revise } => {
+            p.may_start(named, tools.user)?;
             let stop = interrupt();
             let wish = match wish.strip_prefix('@') {
                 Some(f) => read_text(Path::new(f), 1024 * 1024)?,

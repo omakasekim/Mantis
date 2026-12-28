@@ -1,5 +1,6 @@
 //! A project: `mantis.toml`, the specification beside it, and the approval of a person.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -275,6 +276,31 @@ impl Project {
             return wrong("a value in [limits] is too small to work with".into());
         }
         Ok(Project { root: root.to_path_buf(), config })
+    }
+
+    /// Whether the programs that the file names may be started. `find` looks in the folders above too, and one of them
+    /// can be open to everybody, such as /tmp: whoever puts a `mantis.toml` there would have their programs started by
+    /// all who work below it. So folder and file have to belong to `user`, or `user` has named this very folder.
+    pub fn may_start(&self, named: Option<&Path>, user: u32) -> Result<(), String> {
+        if named.and_then(|n| n.canonicalize().ok()).is_some_and(|n| n == self.root) {
+            return Ok(());
+        }
+        let file = self.root.join(CONFIG);
+        for path in [&self.root, &file] {
+            // A link counts as well: it leads to where its owner wants.
+            for found in [path.symlink_metadata(), path.metadata()] {
+                if found.map_err(|e| format!("{}: {e}", path.display()))?.uid() != user {
+                    return Err(format!(
+                        "{} does not belong to you, and {} names programs that this would start as you. Read it first. If \
+                         you want them started, name the folder: `mantis -C {} ...`",
+                        path.display(),
+                        file.display(),
+                        self.root.display()
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn spec_dir(&self) -> PathBuf {

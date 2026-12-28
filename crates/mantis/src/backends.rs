@@ -8,7 +8,7 @@ use mantis_lean::{At, GoalState, LeanBackend, Tried};
 use mantis_verus::VerusBackend;
 use serde_json::Value;
 
-use crate::cli::{Goals, Spot, Tools};
+use crate::cli::{Goals, Spot, Tools, user};
 
 pub fn all() -> Tools {
     // One of each for the whole process: they prepare their helpers once.
@@ -17,6 +17,7 @@ pub fn all() -> Tools {
     Tools {
         backends: vec![Arc::new(mantis_evm::Evm), Arc::new(VerusBackend::new()), lean.clone(), aeneas.clone()],
         goals: vec![lean, aeneas],
+        user: user(),
     }
 }
 

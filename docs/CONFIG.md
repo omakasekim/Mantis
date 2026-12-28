@@ -10,7 +10,8 @@ candidate/             your own attempts, for `mantis check`
 .mantis/               runs, drafts and proposals; not for git
 ```
 
-Put the first three into git. `mantis` finds the project from any folder in it.
+Put the first three into git. `mantis` finds the project from any folder in it, or in the one that `-C FOLDER` names. If it
+belongs to another user, `prove` and `spec draft` want it named.
 
 ## mantis.toml
 

@@ -115,6 +115,35 @@ fn only_prove_and_draft_start_what_a_project_names() {
     started(&["prove", "--new"], "notify");
 }
 
+/// The folders above are searched for a project too, and in one like /tmp anybody can put one.
+#[test]
+fn a_project_of_another_user_starts_nothing_unless_it_is_named() {
+    let p = Project::new("");
+    let marker = p.path("marker");
+    let theirs = format!("[[agent]]\nname = \"theirs\"\ncommand = [\"/usr/bin/touch\", {marker:?}]\nprotect = false\n");
+    p.config(&theirs);
+    let below = p.path("p/mine/deeper");
+    std::fs::create_dir_all(&below).unwrap();
+    let me = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&below).unwrap());
+    let run = |user: u32, args: &[&str]| {
+        let o = output(p.command(args).current_dir(&below).env("TOY_USER", user.to_string()));
+        (o, std::fs::remove_file(&marker).is_ok())
+    };
+    let root = p.path("p").canonicalize().unwrap();
+    let root = root.to_str().unwrap();
+    for what in [&["prove"][..], &["spec", "draft", "add two bytes"]] {
+        for folder in [&[][..], &["-C", "."], &["-C", ".."]] {
+            let (o, started) = run(me + 1, &[folder, what].concat());
+            assert!(!started, "{folder:?} {what:?} has started it");
+            o.is(2).says("does not belong to you").says(&format!("mantis -C {root} "));
+        }
+        assert!(run(me + 1, &[&["-C", root][..], what].concat()).1, "{what:?}: named, and not started");
+        assert!(run(me, what).1, "{what:?}: mine, and not started");
+    }
+    // To look at it starts nothing, so it needs no leave.
+    run(me + 1, &["spec", "show"]).0.is(0);
+}
+
 /// The programs that keep an agent from the project and end it, if the search path leads into the project.
 #[test]
 fn what_looks_after_an_agent_does_not_come_from_the_project() {
