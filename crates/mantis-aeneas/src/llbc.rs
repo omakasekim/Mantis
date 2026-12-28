@@ -5,8 +5,11 @@
 //! `ok` for the `ok` of the translation, or a variable for the module of the same name. Therefore a text passes only
 //! if Lean reads it as the same text, and there is a second file for Aeneas, in which every name that the program
 //! chose is one that nothing else has. `mantis-lean` compares what Lean made of the two.
+//!
+//! What a program changes through a borrow can get lost in the translation, or be taken for something else that it
+//! changes. [`change_lost`] refuses the programs in which that could be.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mantis_lean::Mark;
 
@@ -223,19 +226,38 @@ pub fn own_clone(j: &Json) -> Result<Option<usize>, String> {
     Ok(None)
 }
 
-/// The first call in which a change can get lost: its line, and what is wrong with it.
+/// The first place in which a change can get lost, or be taken for another one: its line, and what is wrong with it.
 ///
 /// Aeneas translates a function once, as it is written. What the function may change through a borrow in its
 /// parameters is one more result of it, and `fn give<T>(x: T) -> (u32, u32)` has none. For the call `give(&mut s)`,
 /// Aeneas reads this with `&mut u32` in the place of `T`, and expects the new `s` as one more result. Lean sees nothing
 /// wrong in that: it takes the second half of the pair for `s`. So whatever is called, its type arguments hold no such
 /// borrow.
+///
+/// If a function changes several things, all of them are results, and [`Head::order`] is the order they come in. Aeneas
+/// works it out more than once: for the function, for each call of it, and for a method also from what the trait says.
+/// Two numbers have the same type in Lean, which sees nothing wrong if one is taken for the other. So the order has to be
+/// the same every time.
 pub fn change_lost(j: &Json) -> Result<Option<(usize, String)>, String> {
     if j.get("has_errors").is_none_or(|e| e.raw != "false") {
         return Err("it does not say that there were no errors".into());
     }
     let types: Vec<Option<&Json>> = j.items("type_decls").collect();
-    let mut b = Borrows { file: j, found: vec![None; types.len()], types, functions: j.items("fun_decls").collect() };
+    let impls: Vec<Option<&Json>> = j.items("trait_impls").collect();
+    let mut b = Borrows {
+        file: j,
+        found: vec![None; types.len()],
+        found_impl: vec![None; impls.len()],
+        types,
+        impls,
+        functions: j.items("fun_decls").collect(),
+        traits: j.items("trait_decls").collect(),
+    };
+    for i in j.items("trait_impls").flatten().filter(|i| is_local(i)) {
+        if let Some(found) = b.another_order(i)? {
+            return Ok(Some(found));
+        }
+    }
     for f in j.all("fun_decls") {
         let Some(f) = f.get("Ok") else {
             match f.get("Err").and_then(|e| e.get("reason")).and_then(Json::text) {
@@ -260,8 +282,12 @@ struct Borrows<'j, 'a> {
     file: &'j Json<'a>,
     types: Vec<Option<&'j Json<'a>>>,
     functions: Vec<Option<&'j Json<'a>>>,
+    traits: Vec<Option<&'j Json<'a>>>,
+    impls: Vec<Option<&'j Json<'a>>>,
     /// For each type, whether something can be changed through its lifetimes, once that was asked.
     found: Vec<Option<bool>>,
+    /// For each `impl` of a trait, whether something can be changed through a type that belongs to it.
+    found_impl: Vec<Option<bool>>,
 }
 
 impl<'j, 'a> Borrows<'j, 'a> {
@@ -297,7 +323,7 @@ impl<'j, 'a> Borrows<'j, 'a> {
         Ok(None)
     }
 
-    fn wrong(&mut self, called: &Json) -> Option<String> {
+    fn wrong(&mut self, called: &Json<'a>) -> Option<String> {
         let Some(known) = called.get("Regular") else {
             return Some(
                 "a function is called through a pointer (`fn(..) -> ..`), and the translation does not say which one it \
@@ -306,10 +332,16 @@ impl<'j, 'a> Borrows<'j, 'a> {
             );
         };
         let clear = known.get("generics").is_some_and(|g| g.get("types").is_some());
-        if clear && (!self.within(known) || self.gives_itself(known)) {
-            return None;
-        }
         let name = self.name(known).map_or("a function".into(), |n| format!("`{n}`"));
+        if clear && (!self.within(known) || self.gives_itself(known)) {
+            return (!self.each_its_own(known)).then(|| {
+                format!(
+                    "{name} changes more than one thing, and in this call one lifetime stands in two places, or it is \
+                     `'static`. Aeneas orders the changed values by the lifetimes, and could take one of them for \
+                     another. Leave out the lifetimes that are written here: `f(x, y)` instead of `f::<'a, &'a T>(x, y)`."
+                )
+            });
+        }
         Some(format!(
             "what {name} gets here in the place of a type parameter can change something else: it is a `&mut`, holds \
              one, or is a closure that changes what is outside of it. Aeneas can lose such a change. Instead of \
@@ -327,9 +359,57 @@ impl<'j, 'a> Borrows<'j, 'a> {
             Kind::List(all) => all.iter().any(|x| self.within(x)),
             Kind::Object(parts) => parts.iter().any(|(k, v)| match &v.kind {
                 Kind::List(all) if *k == "types" => all.iter().any(|t| self.holds(t, 0) || self.within(t)),
-                _ => *k == "types" || self.within(v),
+                _ => *k == "types" || *k == "TraitImpl" && self.by_impl(v) || self.within(v),
             }),
         }
+    }
+
+    /// Whether something can be changed through a type that belongs to this `impl`, or to one that it rests on. In a trait
+    /// that has itself in the bounds of such a type, or if the type has parameters of its own, Charon cannot make a
+    /// parameter of it. Then it does not stand in the call.
+    fn by_impl(&mut self, of: &Json) -> bool {
+        let Some(first) = of.get("id").and_then(Json::number) else { return true };
+        let (mut all, mut seen) = (vec![first], BTreeSet::from([first]));
+        let mut next = 0;
+        while let Some(n) = all.get(next).copied() {
+            next += 1;
+            let found = match self.found_impl.get(n) {
+                Some(Some(known)) => *known,
+                Some(None) => {
+                    let mut others = Vec::new();
+                    let clear = self.rests_on(n, &mut others).is_some();
+                    all.extend(others.into_iter().filter(|o| seen.insert(*o)));
+                    !clear
+                }
+                None => true,
+            };
+            if found {
+                if let Some(known) = self.found_impl.get_mut(first) {
+                    *known = Some(true);
+                }
+                return true;
+            }
+        }
+        // Then there is nothing in any of them.
+        for n in all {
+            self.found_impl[n] = Some(false);
+        }
+        false
+    }
+
+    /// Adds the numbers of the `impl`s that this one rests on. None if something can be changed through a type that belongs
+    /// to it, or if that cannot be read.
+    fn rests_on(&mut self, n: usize, others: &mut Vec<usize>) -> Option<()> {
+        let i = self.impls[n]?;
+        let Kind::List(types) = &i.get("types")?.kind else { return None };
+        // A type that nobody uses is left out.
+        for ty in types.iter().filter(|t| t.raw != "null") {
+            if self.holds(ty.get("skip_binder")?.get("value")?, 0) {
+                return None;
+            }
+            impls_in(ty, others)?;
+        }
+        impls_in(i.get("implied_trait_refs")?, others)
     }
 
     /// Whether something can be changed through a value of this type. What is not known here counts as a yes.
@@ -386,6 +466,228 @@ impl<'j, 'a> Borrows<'j, 'a> {
         known
     }
 
+    /// A method of a trait whose changed values come in another order from this `impl` than from the trait.
+    fn another_order(&mut self, i: &'j Json<'a>) -> Result<Option<(usize, String)>, String> {
+        let odd = || "it does not say how something implements a trait".to_string();
+        let of = i.get("impl_trait").ok_or_else(odd)?;
+        // What Rust makes for a closure. If that changes something, the trait does not know what, and nobody can call it
+        // through the trait: the type of the closure stands in each such call.
+        if i.get("src").and_then(Json::text) != Some("Normal") && self.within(of) {
+            return Ok(None);
+        }
+        let of = of.get("id").and_then(Json::number).and_then(|t| self.traits.get(t).copied().flatten());
+        let asked = of.and_then(|t| t.get("methods")).ok_or_else(odd)?.list();
+        for (k, method) in i.get("methods").ok_or_else(odd)?.list().iter().enumerate() {
+            let asks = asked.get(k).ok_or_else(odd)?;
+            // A method of a trait of Rust's library that nobody uses.
+            if method.raw == "null" && asks.raw == "null" {
+                continue;
+            }
+            let function = method.get("skip_binder").and_then(|m| m.get("id")).and_then(Json::number);
+            let function = function.and_then(|f| self.functions.get(f).copied().flatten()).ok_or_else(odd)?;
+            let one = of.and_then(|of| self.head(Some(of), asks));
+            let other = self.head(None, function);
+            if let (Some(one), Some(other)) = (one, other) {
+                let same = || one.order().is_some_and(|o| other.order() == Some(o));
+                if !one.several() && !other.several() || same() {
+                    continue;
+                }
+            }
+            let line = function.get("item_meta").and_then(|m| m.get("span")).and_then(|s| s.bare().get("data"));
+            let line = line.and_then(|d| d.get("beg")?.get("line")?.number()).ok_or_else(odd)?;
+            let name = path(function).and_then(|mut p| p.pop()).unwrap_or_default();
+            return Ok(Some((
+                line,
+                format!(
+                    "`{name}` changes more than one thing. Aeneas orders the changed values by the lifetimes, and this \
+                     `impl` does not give the same order as the trait, so one of them could be taken for another. Let a \
+                     `&mut` to something that has a lifetime of the `impl` stand before the others. List the lifetimes \
+                     after `impl` in the order in which the trait gets them, and give the method the same bounds as in the \
+                     trait. Or give a new value back as a result instead of changing it."
+                ),
+            )));
+        }
+        Ok(None)
+    }
+
+    /// Whether the changed values of a call come in the order in which the function gives them. Aeneas works the order out
+    /// again with what stands in the call. Charon gives a number of its own to each lifetime there, unless the program says
+    /// which one it is. Then one can stand for two of the function's, or be in a type that is given to it, and there it can
+    /// live longer than others that the function knows nothing about.
+    fn each_its_own(&mut self, known: &Json<'a>) -> bool {
+        let of = known.get("kind").and_then(|k| k.get("Trait")).map(|t| t.list());
+        let of = of.and_then(|t| t.first()).and_then(|t| t.bare().get("trait_decl_ref"));
+        let given = [of.and_then(|of| of.get("generics")), known.get("generics")];
+        let mut own: Vec<&str> = Vec::new();
+        let mut shared = false;
+        for lifetime in given.iter().flatten().filter_map(|g| g.get("regions")).flat_map(|r| r.list()) {
+            match lifetime.text() {
+                Some("Erased") => {}
+                Some(_) => shared = true,
+                None if own.contains(&lifetime.raw) => shared = true,
+                None => own.push(lifetime.raw),
+            }
+        }
+        if !shared && !given.iter().flatten().filter_map(|g| g.get("types")).any(|types| names_one(types, &own)) {
+            return true;
+        }
+        // Then it is all right only if there is one thing that it changes, or none.
+        let head = match known.get("kind").map(|k| (k.get("Fun"), k.get("Trait"))) {
+            Some((Some(f), _)) => {
+                let function = f.number().and_then(|f| self.functions.get(f).copied().flatten());
+                function.and_then(|f| self.head(None, f))
+            }
+            Some((_, Some(method))) => {
+                let number = of.and_then(|of| of.get("id")).and_then(Json::number);
+                let asks = number.and_then(|t| self.traits.get(t).copied().flatten());
+                let method = method.list().get(1).and_then(Json::number);
+                let method = asks.zip(method).and_then(|(asks, m)| asks.get("methods")?.list().get(m));
+                asks.zip(method).and_then(|(asks, method)| self.head(Some(asks), method))
+            }
+            _ => None,
+        };
+        head.is_some_and(|h| !h.several())
+    }
+
+    /// The head of a function, or of a method as `asks`, a trait, wants it. None if it cannot be read.
+    fn head(&mut self, asks: Option<&Json<'a>>, f: &Json<'a>) -> Option<Head> {
+        let (signature, bound) = match asks {
+            Some(_) => (f.get("skip_binder")?.get("signature")?, f.get("params")?),
+            None => (f.get("signature")?, f.get("generics")?),
+        };
+        let numbered = |generics: &Json| {
+            let all = generics.get("regions")?.list();
+            all.iter().enumerate().all(|(k, r)| r.get("index").and_then(Json::number) == Some(k)).then_some(all.len())
+        };
+        let outside = asks.map(|t| t.get("generics"));
+        let (free, bound_here) = match outside {
+            Some(outside) => (numbered(outside?)?, numbered(bound)?),
+            None => (numbered(bound)?, 0),
+        };
+        let mut head = Head { free, bound: bound_here, changes: Vec::new(), shorter: Vec::new(), left: LONGEST_HEAD };
+        let inputs = signature.get("inputs")?.list();
+        for ty in inputs.iter().chain(signature.get("output")) {
+            self.changes(ty, &mut head, 0)?;
+        }
+        if !head.several() {
+            return Some(head);
+        }
+        let all = free + bound_here;
+        if all >= MOST_LIFETIMES {
+            return None;
+        }
+        head.shorter = vec![0; all];
+        // `'static` is the last one, and lives longer than all the others.
+        head.shorter.push((1 << all) - 1);
+        for condition in [outside.flatten(), Some(bound)].into_iter().flatten().filter_map(|g| g.get("outlives")) {
+            for (long, short) in conditions(condition)? {
+                if long.get("Llo").is_none() {
+                    let (long, short) = (head.number(long, 1)?, head.number(short, 1)?);
+                    head.shorter[long] |= 1 << short;
+                }
+            }
+        }
+        for ty in signature.get("output").into_iter().chain(inputs) {
+            self.lives_longer(ty, 0, &mut head, 0)?;
+        }
+        Some(head)
+    }
+
+    /// Adds what can be changed through a value of this type. What cannot be read counts as one more thing.
+    fn changes(&mut self, ty: &Json<'a>, head: &mut Head, depth: usize) -> Option<()> {
+        head.step(depth)?;
+        let ty = ty.bare();
+        if ty.text() == Some("Never") {
+            return Some(());
+        }
+        let Kind::Object(parts) = &ty.kind else { return None };
+        let [(kind, of)] = &parts[..] else { return None };
+        match *kind {
+            "Scalar" | "TypeVar" | "FnDef" => {}
+            "Ref" => {
+                let [lifetime, to, how] = of.list() else { return None };
+                if how.text() != Some("Shared") {
+                    head.changes.push(head.number(lifetime, 0));
+                    self.changes(to, head, depth + 1)?;
+                }
+            }
+            "Slice" | "Array" => self.changes(of.list().first()?, head, depth + 1)?,
+            "Adt" => {
+                let given = of.get("generics")?;
+                let id = of.get("id")?.number()?;
+                if self.by_lifetimes(id, depth) {
+                    let own = self.types.get(id).copied().flatten()?.get("generics")?.get("regions")?.list();
+                    let lifetimes = given.get("regions")?.list();
+                    if own.len() != lifetimes.len() {
+                        return None;
+                    }
+                    for (lifetime, own) in lifetimes.iter().zip(own) {
+                        if own.get("mutability").and_then(Json::text) != Some("Shared") {
+                            head.changes.push(head.number(lifetime, 0));
+                        }
+                    }
+                }
+                for ty in given.get("types")?.list() {
+                    self.changes(ty, head, depth + 1)?;
+                }
+            }
+            "TraitType" | "FnPtr" if !names_any(of) => {}
+            _ => head.changes.push(None),
+        }
+        Some(())
+    }
+
+    /// Adds which lifetimes in this type live longer than others, `outer` being those of the borrows that it is behind.
+    /// This follows `RegionsHierarchy.ml` of Aeneas step by step, also where that passes over something.
+    fn lives_longer(&self, ty: &Json<'a>, outer: u128, head: &mut Head, depth: usize) -> Option<()> {
+        head.step(depth)?;
+        let Kind::Object(parts) = &ty.bare().kind else { return Some(()) };
+        let [(kind, of)] = &parts[..] else { return None };
+        match *kind {
+            "Scalar" | "TypeVar" | "TraitType" | "DynTrait" | "Slice" | "Array" => {}
+            "FnDef" | "FnPtr" if !names_any(of) => {}
+            "Ref" => {
+                let [lifetime, to, _] = of.list() else { return None };
+                let lifetime = head.number(lifetime, 0)?;
+                head.shorter[lifetime] |= outer;
+                self.lives_longer(to, outer | 1 << lifetime, head, depth + 1)?;
+            }
+            "Adt" => {
+                let given = of.get("generics")?;
+                let (lifetimes, types) = (given.get("regions")?.list(), given.get("types")?.list());
+                if of.get("builtin")?.raw == "null" {
+                    let ty = self.types.get(of.get("id")?.number()?).copied().flatten()?;
+                    let own = |lifetime: &Json, head: &Head| match lifetime.get("Var") {
+                        Some(v) => head.number(lifetimes.get(v.get("Free")?.number()?)?, 0),
+                        None => head.number(lifetime, 0),
+                    };
+                    for (long, short) in conditions(ty.get("generics")?.get("outlives")?)? {
+                        let outer = outer | 1 << own(short, head)?;
+                        match long.get("Llo") {
+                            Some(ty) => {
+                                let ty = types.get(ty.bare().get("TypeVar")?.get("Free")?.number()?)?;
+                                self.lives_longer(ty, outer, head, depth + 1)?;
+                            }
+                            None => {
+                                let long = own(long, head)?;
+                                head.shorter[long] |= outer;
+                            }
+                        }
+                    }
+                }
+                for lifetime in lifetimes {
+                    let lifetime = head.number(lifetime, 0)?;
+                    head.shorter[lifetime] |= outer;
+                }
+                for ty in types {
+                    self.lives_longer(ty, outer, head, depth + 1)?;
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
     /// `for x in s.iter_mut()` asks an iterator for an iterator, and it gives itself. Aeneas leaves this call out.
     fn gives_itself(&mut self, known: &Json) -> bool {
         let function = known.get("kind").and_then(|k| k.get("Fun")).and_then(Json::number);
@@ -410,6 +712,149 @@ impl<'j, 'a> Borrows<'j, 'a> {
         let of = of.bare().get("trait_decl_ref")?.get("id")?.number()?;
         let names = self.file.get("translated")?.get("assoc_item_names")?.list().get(of)?.get("methods")?;
         names.list().get(method.number()?)?.text()
+    }
+}
+
+/// How many parts of types are looked at for one head, and how many lifetimes it can have if it changes several things.
+/// Functions of the usual kind have ten or twenty parts, and three or four lifetimes.
+const LONGEST_HEAD: usize = 10_000;
+const MOST_LIFETIMES: usize = 127;
+
+/// What a function changes, as its head says it.
+struct Head {
+    /// How many lifetimes the function or the trait has, and how many a method of a trait has of its own. Each has a
+    /// number, and these come after those.
+    free: usize,
+    bound: usize,
+    /// The lifetime of each thing that it can change, in the order they stand there. None if that cannot be read.
+    changes: Vec<Option<usize>>,
+    /// For each lifetime, the set of those that it lives longer than.
+    shorter: Vec<u128>,
+    left: usize,
+}
+
+impl Head {
+    fn step(&mut self, depth: usize) -> Option<()> {
+        self.left = self.left.checked_sub(1)?;
+        (depth < DEEPEST_TYPE).then_some(())
+    }
+
+    /// The number of a lifetime. `depth`: how many binders stand between the head and it.
+    fn number(&self, lifetime: &Json, depth: usize) -> Option<usize> {
+        if lifetime.text() == Some("Static") {
+            return Some(self.free + self.bound);
+        }
+        let var = lifetime.get("Var")?;
+        if let Some(n) = var.get("Free") {
+            return n.number().filter(|n| *n < self.free);
+        }
+        let [binder, n] = var.get("Bound")?.list() else { return None };
+        let n = n.number().filter(|n| binder.number() == Some(depth) && *n < self.bound)?;
+        Some(self.free + n)
+    }
+
+    /// Whether it changes several things, and through more than one lifetime. What it changes through one is one result.
+    fn several(&self) -> bool {
+        let mut all = self.changes.iter();
+        all.next().is_some_and(|first| all.any(|c| c.is_none() || c != first))
+    }
+
+    /// The order in which Aeneas gives the changed things back. Those of one lifetime come together, and so do those of
+    /// lifetimes that live longer than each other. The lifetimes come in the order of their numbers, except that one comes
+    /// after all those that it lives longer than.
+    fn order(&self) -> Option<Vec<usize>> {
+        if !self.several() {
+            return Some((0..self.changes.len()).collect());
+        }
+        let has = |set: u128, n: usize| set >> n & 1 == 1;
+        let mut reach: Vec<u128> = self.shorter.iter().enumerate().map(|(n, set)| set | 1 << n).collect();
+        for k in 0..reach.len() {
+            for i in 0..reach.len() {
+                if has(reach[i], k) {
+                    reach[i] |= reach[k];
+                }
+            }
+        }
+        let all = 0..reach.len();
+        let group: Vec<usize> =
+            all.clone().map(|n| all.clone().find(|o| has(reach[n], *o) && has(reach[*o], n)).unwrap_or(n)).collect();
+        let changes: Vec<usize> = self.changes.iter().copied().collect::<Option<_>>()?;
+        let last = *group.last()?;
+        if changes.iter().any(|c| group[*c] == last) {
+            return None;
+        }
+        let mut done = Vec::new();
+        for n in all {
+            self.after_the_shorter(group[n], &group, &mut done);
+        }
+        let each = 0..changes.len();
+        Some(done.iter().flat_map(|g| each.clone().filter(|k| group[changes[*k]] == *g)).collect())
+    }
+
+    /// Adds a group of lifetimes, after those that it lives longer than. There are at most `MOST_LIFETIMES`, so this does
+    /// not go deep, and there are no circles between groups.
+    fn after_the_shorter(&self, this: usize, group: &[usize], done: &mut Vec<usize>) {
+        if done.contains(&this) {
+            return;
+        }
+        for n in (0..group.len()).filter(|n| group[*n] == this) {
+            for other in (0..group.len()).filter(|o| self.shorter[n] >> o & 1 == 1 && group[*o] != this) {
+                self.after_the_shorter(group[other], group, done);
+            }
+        }
+        done.push(this);
+    }
+}
+
+/// Adds the numbers of the `impl`s that are named in this part of the file. None if one of them cannot be read.
+fn impls_in(j: &Json, all: &mut Vec<usize>) -> Option<()> {
+    match &j.kind {
+        Kind::Plain | Kind::Text(_) => {}
+        Kind::List(list) => list.iter().try_for_each(|x| impls_in(x, all))?,
+        Kind::Object(parts) => {
+            for (k, v) in parts {
+                if *k == "TraitImpl" {
+                    all.push(v.get("id")?.number()?);
+                }
+                impls_in(v, all)?;
+            }
+        }
+    }
+    Some(())
+}
+
+/// The conditions between lifetimes, each with the one that lives longer and the other. None if one is for lifetimes that
+/// it brings with it.
+fn conditions<'j, 'a>(all: &'j Json<'a>) -> Option<Vec<(&'j Json<'a>, &'j Json<'a>)>> {
+    all.list()
+        .iter()
+        .map(|c| match (c.get("regions")?.list(), c.get("skip_binder")?.list()) {
+            ([], [long, short]) => Some((long, short)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether one of these lifetimes stands somewhere in this part of the file.
+fn names_one(j: &Json, these: &[&str]) -> bool {
+    lifetime_in(j, &|l| these.contains(&l.raw))
+}
+
+/// Whether a lifetime stands somewhere in this part of the file.
+fn names_any(j: &Json) -> bool {
+    lifetime_in(j, &|_| true)
+}
+
+fn lifetime_in(j: &Json, is: &impl Fn(&Json) -> bool) -> bool {
+    match &j.kind {
+        Kind::Plain | Kind::Text(_) => false,
+        Kind::List(all) => all.iter().any(|x| lifetime_in(x, is)),
+        Kind::Object(parts) => parts.iter().any(|(k, v)| match *k {
+            "Ref" => v.list().first().is_some_and(is) || lifetime_in(v, is),
+            // Where lifetimes are declared they have an index.
+            "regions" => v.list().iter().any(|l| l.get("index").is_none() && is(l)),
+            _ => lifetime_in(v, is),
+        }),
     }
 }
 
@@ -717,6 +1162,9 @@ mod tests {
         )
     }
 
+    /// The head of a function that gets and gives nothing.
+    const HEAD: &str = r#""generics":{"regions":[],"outlives":[]},"signature":{"inputs":[],"output":{"Untagged":{"Adt":{"id":0,"generics":{"regions":[],"types":[],"const_generics":[],"trait_refs":[]},"builtin":"Tuple"}}}}"#;
+
     /// A program in which `func` is called: in line 7 of file 0, or in a file of the library.
     fn program(func: &str, file: usize) -> String {
         let name = |path: &[&str]| {
@@ -739,7 +1187,7 @@ mod tests {
             let lifetimes: Vec<String> = lifetimes.iter().map(|m| format!(r#"{{"mutability":"{m}"}}"#)).collect();
             let (meta, lifetimes) = (meta(path, 1), lifetimes.join(","));
             format!(
-                r#"{{"Ok":{{{meta},"generics":{{"regions":[{lifetimes}]}},"src":{src},"kind":{{"Struct":[{fields}]}}}}}}"#
+                r#"{{"Ok":{{{meta},"generics":{{"regions":[{lifetimes}],"outlives":[]}},"src":{src},"kind":{{"Struct":[{fields}]}}}}}}"#
             )
         };
         let field = |ty: &str| format!(r#"{{"name":null,"ty":{ty}}}"#);
@@ -753,8 +1201,9 @@ mod tests {
             ty(&["core", "slice", "iter", "IterMut"], &["Mutable"], r#""Normal""#, ""),
             ty(&["program", "one", ""], &["Unknown"], r#"{"Closure":{}}"#, &field(&adt("7", ""))),
         ];
-        let function =
-            |path: &[&str], line: usize, body: &str| format!(r#"{{"Ok":{{{},"body":{body}}}}}"#, meta(path, line));
+        let function = |path: &[&str], line: usize, body: &str| {
+            format!(r#"{{"Ok":{{{},{HEAD},"body":{body}}}}}"#, meta(path, line))
+        };
         let statement =
             format!(r#"{{"span":{},"id":1,"kind":{{"Call":{{"call":{{"func":{func},"args":[]}}}}}}}}"#, place(file, 7));
         let body = format!(
@@ -866,6 +1315,48 @@ mod tests {
             .replace(r#""trait_refs":[]"#, &format!(r#""trait_refs":[{{"types":[{changed}]}}]"#));
         assert!(lost(&program(&bound, 0)).unwrap().is_some());
 
+        // An `impl` that is named in the call, with types that belong to it or to one that it rests on.
+        let named = |kind: &str| {
+            let refs = format!(r#""trait_refs":[{{"skip_binder":{{"Untagged":{{"kind":{kind}}}}}}}]"#);
+            program(&call(r#"{"Fun":0}"#, NUMBER).replace(r#""trait_refs":[]"#, &refs), 0)
+        };
+        let of = |id: usize| format!(r#"{{"TraitImpl":{{"id":{id},"generics":{{"regions":[],"types":[]}}}}}}"#);
+        let ask = |kind: &str, impls: &[(&str, &[usize])]| {
+            let impls: Vec<String> = impls
+                .iter()
+                .map(|(ty, rests_on)| {
+                    let ty =
+                        if ty.is_empty() { "null".into() } else { format!(r#"{{"skip_binder":{{"value":{ty}}}}}"#) };
+                    let rests_on: Vec<String> = rests_on.iter().map(|n| of(*n)).collect();
+                    format!(
+                        r#"{{"Ok":{{"item_meta":{{"is_local":false}},"types":[{ty}],"implied_trait_refs":[{}]}}}}"#,
+                        rests_on.join(",")
+                    )
+                })
+                .collect();
+            let with = format!(r#""trait_impls":[{}],"type_decls""#, impls.join(","));
+            lost(&named(kind).replacen(r#""type_decls""#, &with, 1)).unwrap()
+        };
+        for fine in [
+            &[("", &[][..])][..],
+            &[(NUMBER, &[])],
+            &[(NUMBER, &[0])],
+            &[(NUMBER, &[1]), ("", &[2]), (NUMBER, &[0])],
+            &[(NUMBER, &[]), (&changed, &[])],
+        ] {
+            assert_eq!(ask(&of(0), fine), None, "{fine:?}");
+        }
+        for wrong in [
+            &[(&*changed, &[][..])][..],
+            &[(NUMBER, &[1]), (&changed, &[])],
+            &[(NUMBER, &[1]), ("", &[0, 2]), (&borrow(&changed, "Shared"), &[])],
+            &[(NUMBER, &[1])],
+            &[],
+        ] {
+            assert!(ask(&of(0), wrong).unwrap().1.starts_with("what `give` gets"), "{wrong:?}");
+        }
+        assert!(ask(r#"{"TraitImpl":{}}"#, &[(NUMBER, &[])]).is_some());
+
         let given =
             |function: &str, first: &str| lost(&program(&call(function, &format!("{first},{changed}")), 0)).unwrap();
         assert_eq!(given(r#"{"Fun":1}"#, &adt("6", NUMBER)), None);
@@ -894,6 +1385,334 @@ mod tests {
             let (types, rest) = if part.contains("reason") { whole.split_at(functions) } else { ("", &*whole) };
             assert!(lost(&format!("{types}{}", rest.replacen(part, other, 1))).is_err(), "{part}");
         }
+    }
+
+    #[test]
+    fn the_order_of_what_is_changed() {
+        // For each lifetime those that it lives longer than, and the lifetimes of the changed things.
+        let order = |longer: &[&[usize]], changes: &[usize]| {
+            let all = longer.len();
+            let mut shorter: Vec<u128> = longer.iter().map(|l| l.iter().fold(0, |set, n| set | 1 << n)).collect();
+            shorter.push((1 << all) - 1);
+            let changes = changes.iter().map(|c| Some(*c)).collect();
+            Head { free: all, bound: 0, changes, shorter, left: 0 }.order()
+        };
+        // They come in the order of the lifetimes, not of the parameters.
+        assert_eq!(order(&[&[], &[]], &[0, 1]), Some(vec![0, 1]));
+        assert_eq!(order(&[&[], &[]], &[1, 0]), Some(vec![1, 0]));
+        assert_eq!(order(&[&[], &[], &[]], &[2, 0, 1, 0]), Some(vec![1, 3, 2, 0]));
+        // What lives longer comes later, also over a third one.
+        assert_eq!(order(&[&[1], &[]], &[0, 1]), Some(vec![1, 0]));
+        assert_eq!(order(&[&[], &[0]], &[0, 1]), Some(vec![0, 1]));
+        assert_eq!(order(&[&[2], &[], &[1]], &[0, 1]), Some(vec![1, 0]));
+        // The lifetime 0 is only read. It lives longer than 3, which so comes before 2.
+        assert_eq!(order(&[&[1, 3], &[], &[], &[]], &[2, 3]), Some(vec![1, 0]));
+        assert_eq!(order(&[&[1, 2, 3], &[], &[], &[]], &[2, 3]), Some(vec![0, 1]));
+        // Two that live longer than each other are one, in the place of the first.
+        assert_eq!(order(&[&[2], &[], &[0]], &[1, 2, 0]), Some(vec![1, 2, 0]));
+        // One thing has no order, and nobody knows it for what lasts for ever.
+        assert_eq!(order(&[&[1], &[]], &[1]), Some(vec![0]));
+        assert_eq!(order(&[&[1], &[]], &[1, 1]), Some(vec![0, 1]));
+        assert_eq!(order(&[&[2], &[]], &[0, 1]), None);
+        assert_eq!(order(&[&[], &[]], &[0, 2]), None);
+    }
+
+    /// Heads as Charon writes them, from a short form: `&3 mut T`, `&3 T`, `D<3>`, `M<3>`, `T`, `[T]`, `(T, T)` and `u32`.
+    /// `D` only reads through its lifetime, and `M` changes something. `W<3, T>` asks that `T` lives as long as 3, and
+    /// `N<3, 4>` that 4 does. Lifetimes from `own` on belong to the method.
+    fn ty(short: &str, own: usize, depth: usize) -> String {
+        let lifetime = |n: &str| match n.trim() {
+            "static" => r#""Static""#.to_string(),
+            n => {
+                let n: usize = n.parse().unwrap();
+                if n < own {
+                    format!(r#"{{"Var":{{"Free":{n}}}}}"#)
+                } else {
+                    format!(r#"{{"Var":{{"Bound":[{depth},{}]}}}}"#, n - own)
+                }
+            }
+        };
+        let short = short.trim();
+        let adt = |id: usize, builtin: &str, lifetimes: &[&str], types: &[&str]| {
+            let lifetimes: Vec<String> = lifetimes.iter().map(|l| lifetime(l)).collect();
+            let types: Vec<String> = types.iter().map(|t| ty(t, own, depth)).collect();
+            format!(
+                r#"{{"Adt":{{"id":{id},"generics":{{"regions":[{}],"types":[{}],"const_generics":[],"trait_refs":[]}},"builtin":{builtin}}}}}"#,
+                lifetimes.join(","),
+                types.join(",")
+            )
+        };
+        let whole = if let Some(rest) = short.strip_prefix('&') {
+            let (l, to) = rest.split_once(' ').unwrap();
+            let (to, how) = to.strip_prefix("mut ").map_or((to, "Shared"), |to| (to, "Mut"));
+            format!(r#"{{"Ref":[{},{},"{how}"]}}"#, lifetime(l), ty(to, own, depth))
+        } else if let Some(rest) = short.strip_prefix('[') {
+            format!(r#"{{"Slice":[{},null]}}"#, ty(rest.strip_suffix(']').unwrap(), own, depth))
+        } else if let Some(rest) = short.strip_prefix('(') {
+            let of: Vec<&str> = rest.strip_suffix(')').unwrap().split(", ").filter(|t| !t.is_empty()).collect();
+            adt(0, r#""Tuple""#, &[], &of)
+        } else if let Some((name, rest)) = short.split_once('<') {
+            let rest = rest.strip_suffix('>').unwrap();
+            // `W` has a type in it, and that can have commas of its own.
+            let of: Vec<&str> = rest.splitn(if name == "W" { 2 } else { usize::MAX }, ", ").collect();
+            match name {
+                "D" => adt(1, "null", &of, &[]),
+                "M" => adt(2, "null", &of, &[]),
+                "W" => adt(3, "null", &of[..1], &of[1..]),
+                "N" => adt(4, "null", &of, &[]),
+                _ => panic!("{short}"),
+            }
+        } else {
+            match short {
+                "u32" => r#"{"Scalar":{"Integer":{"Unsigned":"U32"}}}"#.into(),
+                "T" => r#"{"TypeVar":{"Free":0}}"#.into(),
+                "dyn" => r#"{"DynTrait":{}}"#.into(),
+                "fn" => r#"{"FnPtr":{}}"#.into(),
+                "fn 1" => format!(r#"{{"FnPtr":{{"inputs":[{}]}}}}"#, ty("&1 u32", own, depth)),
+                _ => panic!("{short}"),
+            }
+        };
+        format!(r#"{{"Untagged":{whole}}}"#)
+    }
+
+    /// `head`: the number of lifetimes, those that live longer (`0:1 T:1`), and the types, the last one for the result.
+    /// `outside`: for a method, how many of the lifetimes belong to its trait.
+    fn parts(head: &str, outside: Option<usize>) -> (String, String) {
+        let own = outside.unwrap_or(usize::MAX);
+        let [count, longer, types] = head.split(" | ").collect::<Vec<_>>()[..] else { panic!("{head}") };
+        let declared =
+            |n: usize| (0..n).map(|k| format!(r#"{{"index":{k},"name":null}}"#)).collect::<Vec<_>>().join(",");
+        let conditions: Vec<String> = longer
+            .split_whitespace()
+            .map(|c| {
+                let (long, short) = c.split_once(':').unwrap();
+                let name = |n: &str| match n {
+                    "T" => format!(r#"{{"Llo":{}}}"#, ty("T", own, 1)),
+                    n => ty(&format!("&{n} u32"), own, 1)
+                        .split_once("[")
+                        .unwrap()
+                        .1
+                        .split(r#",{"Untagged""#)
+                        .next()
+                        .unwrap()
+                        .into(),
+                };
+                format!(r#"{{"regions":[],"outlives":[],"skip_binder":[{},{}]}}"#, name(long), name(short))
+            })
+            .collect();
+        let count: usize = count.parse().unwrap();
+        let count = count - outside.unwrap_or(0);
+        let types: Vec<String> = types.split("; ").map(|t| ty(t, own, 0)).collect();
+        let (output, inputs) = types.split_last().unwrap();
+        (
+            format!(r#"{{"regions":[{}],"outlives":[{}]}}"#, declared(count), conditions.join(",")),
+            format!(r#"{{"inputs":[{}],"output":{output}}}"#, inputs.join(",")),
+        )
+    }
+
+    /// A trait with `of` lifetimes and one method, a type that has it, and a function that calls `func`.
+    fn with_trait(asks: &str, of: usize, has: &str, header: &str, func: &str) -> String {
+        let meta = |line: usize| {
+            format!(
+                r#""item_meta":{{"name":{{"Untagged":{{"parent":null,"elem":{{"Ident":["m",0]}}}}}},"span":{{"Untagged":{{"data":{{"file_id":0,"beg":{{"line":{line},"col":0}}}}}}}},"is_local":true}}"#
+            )
+        };
+        let decl = |lifetimes: &[&str], conditions: &str| {
+            let l: Vec<String> = lifetimes.iter().map(|m| format!(r#"{{"mutability":"{m}"}}"#)).collect();
+            format!(
+                r#"{{"Ok":{{{},"generics":{{"regions":[{}],"outlives":[{conditions}]}},"src":"Normal","kind":{{"Struct":[]}}}}}}"#,
+                meta(1),
+                l.join(",")
+            )
+        };
+        let condition =
+            |long: &str| format!(r#"{{"regions":[],"outlives":[],"skip_binder":[{long},{{"Var":{{"Free":0}}}}]}}"#);
+        let types = [
+            decl(&[], ""),
+            decl(&["Shared"], ""),
+            decl(&["Mutable"], ""),
+            decl(&["Shared"], &condition(&format!(r#"{{"Llo":{}}}"#, ty("T", usize::MAX, 0)))),
+            decl(&["Shared", "Shared"], &condition(r#"{"Var":{"Free":1}}"#)),
+        ];
+        let ((asks, asked), (has, head)) = (parts(asks, Some(of)), parts(has, None));
+        let outside = (0..of).map(|k| format!(r#"{{"index":{k}}}"#)).collect::<Vec<_>>().join(",");
+        let body = format!(r#"[{{"kind":{{"Call":{{"call":{{"func":{func}}}}}}}}}]"#);
+        format!(
+            r#"{{"translated":{{"type_decls":[{}],"trait_decls":[{{"Ok":{{{},"generics":{{"regions":[{outside}],"outlives":[]}},"methods":[null,{{"params":{asks},"skip_binder":{{"signature":{asked}}}}}]}}}}],"trait_impls":[{{"Ok":{{{},"src":"Normal","impl_trait":{{"id":0,"generics":{{"regions":[],"types":[{header}]}}}},"methods":[null,{{"skip_binder":{{"id":0}}}}]}}}}],"fun_decls":[{{"Ok":{{{},"generics":{has},"signature":{head},"body":{body}}}}}],"assoc_item_names":[{{"methods":["x","m"]}}]}},"has_errors":false}}"#,
+            types.join(","),
+            meta(2),
+            meta(3),
+            meta(4)
+        )
+    }
+
+    const NO_CALL: &str = r#"{"Regular":{"kind":{"Fun":0},"generics":{"regions":[],"types":[]}}}"#;
+
+    #[test]
+    fn an_impl_and_a_trait_that_order_changes_differently() {
+        let ask = |asks: &str, of: usize, has: &str| lost(&with_trait(asks, of, has, "", NO_CALL)).unwrap();
+        // The lifetimes of the trait come first, then those of its method; in the function, those of the `impl`.
+        for (asks, of, has) in [
+            ("3 |  | &0 T; &1 mut u32; &2 mut u32; ()", 0, "3 |  | &0 u32; &1 mut u32; &2 mut u32; ()"),
+            ("2 |  | &0 mut T; &1 mut u32; ()", 0, "3 | 0:1 | &1 mut D<0>; &2 mut u32; ()"),
+            // `fn next(&mut self, to: &mut &'a str)` for a type that has `'a`: both are behind the `&mut`, in their order.
+            ("2 |  | &0 mut T; &1 mut T; ()", 0, "3 | 0:1 0:2 | &1 mut D<0>; &2 mut &0 u32; ()"),
+            ("2 |  | &0 mut T; &1 mut u32; &0 mut u32", 0, "2 |  | &0 mut u32; &1 mut u32; &0 mut u32"),
+            // The trait has the lifetimes in another order, and so has the `impl`.
+            ("2 |  | &1 mut u32; &0 mut u32; ()", 0, "2 |  | &1 mut u32; &0 mut u32; ()"),
+            ("3 |  | &2 T; &0 mut u32; &1 mut u32; ()", 2, "3 |  | &2 u32; &0 mut u32; &1 mut u32; ()"),
+            ("2 | 0:1 | &0 mut u32; &1 mut u32; ()", 0, "2 | 0:1 | &0 mut u32; &1 mut u32; ()"),
+            ("2 | T:1 | &0 mut u32; &1 mut T; ()", 0, "2 |  | &0 mut u32; &1 mut u32; ()"),
+            // One lifetime for both in the trait, and two in the `impl`.
+            ("1 |  | &0 mut u32; &0 mut u32; ()", 0, "2 |  | &0 mut u32; &1 mut u32; ()"),
+            // Only one thing is changed, whatever the lifetimes do.
+            ("2 |  | &0 u32; &1 mut T; ()", 0, "3 | 0:2 | &1 u32; &2 mut &0 u32; ()"),
+            ("1 |  | &0 mut T; ()", 0, "1 |  | &0 mut u32; ()"),
+            // A function that is given along changes nothing, if no lifetime is in it.
+            ("2 |  | &0 mut T; &1 mut u32; fn", 0, "2 |  | &0 mut u32; &1 mut u32; fn"),
+        ] {
+            assert_eq!(ask(asks, of, has), None, "{asks} / {has}");
+        }
+        for (asks, of, has) in [
+            // A lifetime of the `impl` behind the second one, by what Charon says or by the type alone.
+            ("3 |  | &0 T; &1 mut u32; &2 mut T; ()", 0, "4 | 0:1 0:3 | &1 D<0>; &2 mut u32; &3 mut &0 u32; ()"),
+            ("3 |  | &0 T; &1 mut u32; &2 mut T; ()", 0, "4 |  | &1 D<0>; &2 mut u32; &3 mut &0 u32; ()"),
+            ("2 |  | &0 mut u32; &1 mut T; ()", 0, "3 |  | &1 mut u32; &2 mut (u32, &0 u32); ()"),
+            // Because of what a type asks for: `T: 'a` in `W<'a, T>`, `'b: 'a` in `N<'a, 'b>`.
+            ("2 |  | &0 mut u32; &1 mut T; W<1, T>", 0, "3 |  | &1 mut u32; &2 mut u32; W<2, &0 u32>"),
+            ("2 |  | &0 mut u32; &1 mut T; T", 0, "3 |  | &1 mut u32; &2 mut u32; N<2, 0>"),
+            // The lifetimes of the trait in another order.
+            ("3 |  | &2 T; &0 mut u32; &1 mut u32; ()", 2, "3 |  | &2 u32; &1 mut u32; &0 mut u32; ()"),
+            // A bound that only one of them has.
+            ("2 | 0:1 | &0 mut u32; &1 mut u32; ()", 0, "2 |  | &0 mut u32; &1 mut u32; ()"),
+            ("2 |  | &0 mut u32; &1 mut u32; ()", 0, "2 | 0:1 | &0 mut u32; &1 mut u32; ()"),
+            // Something that nobody can read, a change that lasts for ever, and another number of changes.
+            ("2 |  | &0 mut u32; &1 mut u32; ()", 0, "2 |  | &0 mut u32; &1 mut u32; fn 1"),
+            ("2 |  | &0 mut u32; &1 mut dyn; ()", 0, "2 |  | &0 mut u32; &1 mut dyn; ()"),
+            ("1 |  | &0 mut u32; &static mut u32; ()", 0, "1 |  | &0 mut u32; &static mut u32; ()"),
+            ("2 |  | &0 mut u32; T; ()", 0, "2 |  | &0 mut u32; M<1>; ()"),
+        ] {
+            let (line, why) = ask(asks, of, has).unwrap_or_else(|| panic!("{asks} / {has}"));
+            assert!(
+                line == 4
+                    && why.starts_with("`m` changes more than one thing")
+                    && why.contains("same order as the trait"),
+                "{why}"
+            );
+        }
+        // What Rust makes for a closure that changes something does not agree with the trait, and nobody can call it so.
+        let both = ("2 |  | &0 mut u32; T; ()", "2 |  | &0 mut u32; M<1>; ()");
+        let own = with_trait(both.0, 0, both.1, &ty("M<0>", usize::MAX, 0), NO_CALL);
+        let closure = own.replace(r#""src":"Normal","impl_trait""#, r#""src":"Builtin","impl_trait""#);
+        assert_ne!(own, closure);
+        assert!(lost(&own).unwrap().is_some());
+        assert_eq!(lost(&closure), Ok(None));
+        let without =
+            with_trait(both.0, 0, both.1, "", NO_CALL).replace(r#""src":"Normal","impl"#, r#""src":"Builtin","impl"#);
+        assert!(lost(&without).unwrap().is_some());
+
+        let whole = with_trait("1 |  | &0 T; ()", 0, "1 |  | &0 u32; ()", "", NO_CALL);
+        assert_eq!(lost(&whole), Ok(None));
+        for (part, other) in [
+            (r#""impl_trait":{"id":0"#, r#""impl_trait":{"id":1"#),
+            (r#""impl_trait""#, r#""trait""#),
+            (r#""methods":[null,{"skip"#, r#""methods":[null,null,{"skip"#),
+            (r#""methods":[null,{"skip"#, r#""methods":[{"skip"#),
+            (r#""skip_binder":{"id":0}"#, r#""skip_binder":{"id":7}"#),
+        ] {
+            assert!(whole.contains(part), "{part}");
+            assert_ne!(lost(&whole.replacen(part, other, 1)), Ok(None), "{part}");
+        }
+    }
+
+    #[test]
+    fn one_lifetime_for_two_in_a_call() {
+        let two = "3 |  | &0 u32; &1 mut u32; &2 mut T; ()";
+        let one = "3 |  | &0 u32; &1 u32; &2 mut T; ()";
+        let body = |n: usize| format!(r#"{{"Body":{n}}}"#);
+        let borrow = |n: usize| format!(r#"{{"Untagged":{{"Ref":[{},{NUMBER},"Shared"]}}}}"#, body(n));
+        let function = |lifetimes: &[&str], types: &str| {
+            format!(
+                r#"{{"Regular":{{"kind":{{"Fun":0}},"generics":{{"regions":[{}],"types":[{types}]}}}}}}"#,
+                lifetimes.join(",")
+            )
+        };
+        let method = |outside: &[&str], of: &str, lifetimes: &[&str], types: &str| {
+            format!(
+                r#"{{"Regular":{{"kind":{{"Trait":[{{"Untagged":{{"kind":"Self","trait_decl_ref":{{"id":0,"generics":{{"regions":[{}],"types":[{of}]}}}}}}}},1]}},"generics":{{"regions":[{}],"types":[{types}]}}}}}}"#,
+                outside.join(","),
+                lifetimes.join(",")
+            )
+        };
+        let ask = |head: &str, of: usize, func: &str| {
+            let none = "1 |  | &0 u32; ()";
+            let program = if func.contains("Trait") {
+                with_trait(head, of, none, "", func)
+            } else {
+                with_trait(none, 0, head, "", func)
+            };
+            // Only the call is asked about here.
+            let (before, rest) = program.split_once(r#""trait_impls":["#).unwrap();
+            lost(&format!(r#"{before}"trait_impls":[{}"#, &rest[rest.find(r#"],"fun_decls""#).unwrap()..])).unwrap()
+        };
+        const NOT_SAID: &str = r#""Erased""#;
+        let (a, b, c) = (&*body(5), &*body(6), &*body(7));
+        for fine in
+            [function(&[a, NOT_SAID, NOT_SAID], &borrow(6)), function(&[a, b, c], &borrow(8)), function(&[a, b, c], "")]
+        {
+            assert_eq!(ask(two, 0, &fine), None, "{fine}");
+        }
+        for fine in [method(&[], NUMBER, &[a, b, c], &borrow(8)), method(&[], &borrow(8), &[a, NOT_SAID, NOT_SAID], "")]
+        {
+            assert_eq!(ask(two, 0, &fine), None, "{fine}");
+        }
+        for wrong in [
+            function(&[a, NOT_SAID, NOT_SAID], &borrow(5)),
+            function(&[a, a, NOT_SAID], NUMBER),
+            function(&[r#""Static""#, NOT_SAID, NOT_SAID], NUMBER),
+            function(&[NOT_SAID, a, NOT_SAID], &format!("{NUMBER},{}", adt("1", &borrow(5)))),
+            method(&[], NUMBER, &[a, b, c], &borrow(5)),
+            method(&[], &borrow(6), &[a, b, c], ""),
+        ] {
+            let (line, why) = ask(two, 0, &wrong).unwrap_or_else(|| panic!("{wrong}"));
+            assert!(
+                line == 4 && why.starts_with("`m` changes more than one thing") && why.contains("this call"),
+                "{why}"
+            );
+            // With one change there is no order.
+            assert_eq!(ask(one, 0, &wrong), None, "{wrong}");
+        }
+        // A lifetime of the trait stands for one of the function's too.
+        let of_trait = method(&[a], &borrow(5), &[NOT_SAID, NOT_SAID], "");
+        assert!(ask(two, 1, &of_trait).is_some());
+        assert_eq!(ask(two, 1, &method(&[a], &borrow(6), &[NOT_SAID, NOT_SAID], "")), None);
+        // With each its own, nobody has to look at what is called. With two the same it has to be there.
+        for (lifetimes, fine) in [(r#"{"Body":5},"Erased""#, true), (r#"{"Body":5},{"Body":5}"#, false)] {
+            for kind in [r#"{"Fun":3}"#, r#"{"Trait":[]}"#, r#"{"Trait":[{},1]}"#, r#"{"Other":0}"#] {
+                let func =
+                    format!(r#"{{"Regular":{{"kind":{kind},"generics":{{"regions":[{lifetimes}],"types":[]}}}}}}"#);
+                assert_eq!(ask(two, 0, &func).is_none(), fine, "{func}");
+            }
+            let odd = "1 |  | &0 mut u32; &5 mut u32; ()";
+            assert_eq!(ask(odd, 0, &function(&[lifetimes], "")).is_none(), fine, "{lifetimes}");
+        }
+    }
+
+    /// A head can be as long as somebody wants, and a type can have types in it many times over.
+    #[test]
+    fn a_head_that_is_too_long() {
+        let many: Vec<String> = (0..200).map(|n| format!("&{n} mut u32")).collect();
+        let head = format!("200 |  | {}; ()", many.join("; "));
+        assert!(lost(&with_trait(&head, 0, &head, "", NO_CALL)).unwrap().is_some());
+        let few: Vec<String> = (0..126).map(|n| format!("&{n} mut u32")).collect();
+        let head = format!("126 |  | {}; ()", few.join("; "));
+        assert_eq!(lost(&with_trait(&head, 0, &head, "", NO_CALL)), Ok(None));
+        // Aeneas looks at `T` twice in each `W<'a, T>`.
+        let deep = (0..40).fold("u32".to_string(), |t, _| format!("W<0, {t}>"));
+        let head = format!("2 |  | &0 mut u32; &1 mut u32; {deep}");
+        let begun = std::time::Instant::now();
+        assert!(lost(&with_trait(&head, 0, &head, "", NO_CALL)).unwrap().is_some());
+        assert!(begun.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

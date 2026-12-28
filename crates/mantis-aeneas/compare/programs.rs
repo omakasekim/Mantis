@@ -2245,6 +2245,61 @@ pub fn borrow_for_a_type(n: u32) -> u32 {
     s
 }
 
+// The order in which several changed things come back.
+
+trait Change {
+    type To;
+    fn change(&self, a: &mut u32, b: &mut Self::To);
+}
+struct Word<'k>(&'k u32);
+impl<'k> Change for Word<'k> {
+    type To = &'k u32;
+    fn change(&self, a: &mut u32, b: &mut &'k u32) {
+        *a = 1000;
+        *b = self.0;
+    }
+}
+fn change<T: Change>(t: T, a: &mut u32, b: &mut T::To) {
+    t.change(a, b)
+}
+
+// differs: which changed thing is which, for a trait and its impl
+// calls: 0 | 1 | 9 | MAX
+pub fn order_of_an_impl(n: u32) -> u32 {
+    let (mut a, mut b) = (0, &0);
+    change(Word(&n), &mut a, &mut b);
+    a
+}
+
+fn put<'k, T: Copy>(from: &'k u32, a: &mut u32, b: &mut T, to: T)
+where
+    'k: 'k,
+{
+    *a = *from;
+    *b = to;
+}
+fn put_with_lifetimes<'k>(from: &'k u32, a: &mut u32, b: &mut &'k u32, to: &'k u32) {
+    put::<'k, &'k u32>(from, a, b, to)
+}
+fn put_without<'k>(from: &'k u32, a: &mut u32, b: &mut &'k u32, to: &'k u32) {
+    put(from, a, b, to)
+}
+
+// differs: which changed thing is which, in a call with its lifetimes
+// calls: 0 | 1 | 9 | MAX
+pub fn order_of_a_call(n: u32) -> u32 {
+    let (mut a, mut b) = (0, &0);
+    put_with_lifetimes(&n, &mut a, &mut b, &1000);
+    a
+}
+
+// calls: 0 | 1 | 9 | MAX
+pub fn order_of_a_plain_call(n: u32) -> u32 {
+    let (mut a, mut b) = (0, &0);
+    put_without(&n, &mut a, &mut b, &1000);
+    a ^ *b
+}
+
 // What depends on the computer or on the way a program is built.
 
 // differs: Aeneas forgets that a Vec has a largest size

@@ -48,11 +48,24 @@ The candidate is `program.rs`, with `pub fn add(a: u64, b: u64, m: u64) -> u64`,
    more result of it. A call, though, is read with the types of that call. With `fn give<T>(_x: T) -> (u32, u32) { (0, 1) }`, the
    translation of `give(&mut s)` expects the new `s` as one more result, which `give` does not have, and Lean took the second half of
    the pair for it: `s` was 1. So nothing through which something else can be changed may stand in the place of a type parameter: no
-   `&mut`, no value with one in it (a struct, a tuple, `Option<&mut T>`), and no closure that changes what is outside of it.
+   `&mut`, no value with one in it (a struct, a tuple, `Option<&mut T>`), no closure that changes what is outside of it, and nothing
+   with an `impl` that has one as its type (`type T = &'a mut u32`).
    Whatever is called, a function or method of the program or of Rust's library, Mantis goes by what Charon says about the types
    of the call, and refuses what Charon does not say clearly, such as a call through a function pointer. That is more than what goes
    wrong: `v.get_mut(i).unwrap()` is refused too, and `match v.get_mut(i) { Some(x) => .., None => .. }` is the way to write it. A
    parameter `&mut T` is translated as it is, so `core::mem::swap(&mut a, &mut b)`, `v.push(x)` and `for x in v.iter_mut()` are fine.
+
+   If a function changes several things, all of them are results of it, and Aeneas orders them by the lifetimes. It works this order
+   out more than once: for a trait and for each `impl` of it, for a function and for each call. With
+   `trait Next { type T; fn next(&mut self, count: &mut u32, to: &mut Self::T); }` and an `impl<'a>` in which `T` is `&'a u32`, `count`
+   came before `to` for the trait and after it for the `impl`. Both are a `U32` in Lean, which took one for the other. So Mantis works
+   the order out as Aeneas does. If a function changes more than one thing, it refuses an `impl` that does not give the order of the
+   trait, and a call in which a lifetime stands in two places, as in `f::<'a, &'a u32>(..)`, or is `'static`.
+
+   To write such a program, nobody has to know the order. A function that belongs to no trait is fine if its calls leave the
+   lifetimes out. In a trait, let a `&mut` to something that has a lifetime of the `impl` stand before the others:
+   `fn next(&mut self, to: &mut Self::T, count: &mut u32)`. List the lifetimes after `impl` in the order in which the trait gets them,
+   and give the method the same bounds in both.
 6. **Rust's library.** Aeneas does not translate it. It has descriptions of it, written by hand in Lean, and not all of them are
    right. So the judge goes through everything that the functions which are asked for rest on, and refuses the program if there is
    something of the library of Aeneas that has not been compared with Rust itself. Where a comparison found a difference, the

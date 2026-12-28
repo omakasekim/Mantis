@@ -328,6 +328,15 @@ fn what_the_library_of_aeneas_asks_differently() {
     }
 }
 
+/// A proof that `one` returns `n`, by what these functions of the program say.
+fn by_names(n: u32, names: &str) -> String {
+    let names: String = names.split_whitespace().map(|n| format!(", program.{n}")).collect();
+    format!(
+        "theorem Solution.one_ok : ∀ x : U32, Solution.one x ⦃ r => r.val = {n} ⦄ := by\n  intro x\n  \
+         simp [Solution.one, program.one{names}]\n"
+    )
+}
+
 /// Aeneas translates `give` as it is written, and reads its call with `&mut u32` in the place of `T`: there it expects the
 /// changed number as one more result. Lean took the second half of the pair for it. Each program here returns `x`, and
 /// for most of them it could be proved that they return 1. The others are of the same shape.
@@ -336,16 +345,10 @@ fn changes_that_get_lost() {
     if missing() {
         return;
     }
-    let proof = |names: &str| {
-        format!(
-            "theorem Solution.one_ok : ∀ x : U32, Solution.one x ⦃ r => r.val = 1 ⦄ := by\n  intro x\n  \
-             simp [Solution.one, program.one{names}]\n"
-        )
-    };
     let refuse = |rust: &str, names: &str, line: usize, what: &str| {
         let reason =
             format!("line {line}: what `{what}` gets here in the place of a type parameter can change something");
-        no(rust, &proof(names), &reason);
+        no(rust, &by_names(1, names), &reason);
     };
     let give = "fn give<T>(_x: T) -> (u32, u32) { (0, 1) }";
 
@@ -372,30 +375,27 @@ fn changes_that_get_lost() {
         "let mut v = [s, 2]; let _ = give(&mut v[..]);",
     ] {
         let rust = format!("{give}\npub fn one(x: u32) -> u32 {{ let mut s = x; {body} s }}");
-        refuse(&rust, ", program.give", 2, "give");
+        refuse(&rust, "give", 2, "give");
     }
 
     let one = "pub fn one(x: u32) -> u32 { let mut s = x; let _ = give(&mut s); s }";
     for (own, names) in [
-        ("fn give<T>(_x: T) -> ((u32, u32), u32) { ((0, 1), 1) }", ", program.give"),
-        ("fn give<T>(_x: T) -> Result<(u32, u32), u32> { Ok((0, 1)) }", ", program.give"),
-        ("fn give<T>(_x: T) -> Option<(u32, u32)> { Some((0, 1)) }", ", program.give"),
-        ("fn give<T, const N: usize>(_x: T) -> (u32, u32) { (0, 1) }", ", program.give"),
-        (
-            "fn take<T>(_x: T) -> (u32, u32) { (0, 1) } fn give<T>(x: T) -> (u32, u32) { take(x) }",
-            ", program.give, program.take",
-        ),
-        ("trait Any {} impl<T> Any for T {} fn give(_x: impl Any) -> (u32, u32) { (0, 1) }", ", program.give"),
+        ("fn give<T>(_x: T) -> ((u32, u32), u32) { ((0, 1), 1) }", "give"),
+        ("fn give<T>(_x: T) -> Result<(u32, u32), u32> { Ok((0, 1)) }", "give"),
+        ("fn give<T>(_x: T) -> Option<(u32, u32)> { Some((0, 1)) }", "give"),
+        ("fn give<T, const N: usize>(_x: T) -> (u32, u32) { (0, 1) }", "give"),
+        ("fn take<T>(_x: T) -> (u32, u32) { (0, 1) } fn give<T>(x: T) -> (u32, u32) { take(x) }", "give take"),
+        ("trait Any {} impl<T> Any for T {} fn give(_x: impl Any) -> (u32, u32) { (0, 1) }", "give"),
         // The type of a constant, a constant, and a type that belong to the trait of the borrow.
         (
             "trait K { const C: u32; } impl K for &mut u32 { const C: u32 = 1; } \
              fn give<T: K>(_x: T) -> (u32, u32) { (0, T::C) }",
-            ", program.give, program.Mut0U32.Insts.ProgramK, program.Mut0U32.Insts.ProgramK.C",
+            "give Mut0U32.Insts.ProgramK Mut0U32.Insts.ProgramK.C",
         ),
         (
             "trait K { type A; } impl K for &mut u32 { type A = u32; } \
              fn give<T: K<A = u32>>(_x: T) -> (T::A, T::A) { (0, 1) }",
-            ", program.give",
+            "give",
         ),
     ] {
         refuse(
@@ -453,6 +453,21 @@ fn changes_that_get_lost() {
             "give",
         ),
         ("fn give<T, F: FnOnce() -> T>(_f: F) -> (u32, u32) { (0, 1) }", "give(|| { s = 7; 1u32 })", "give"),
+        // The borrow is a type that belongs to a trait. Charon cannot say so in the call if the trait has itself in the bounds
+        // of the type, or if the type has a lifetime of its own.
+        (
+            "trait K { type T: K; } impl K for u32 { type T = u32; } impl<'a> K for &'a mut u32 { type T = u32; } \
+             struct Q<'a>(&'a u32); impl<'a> K for Q<'a> { type T = &'a mut u32; } \
+             fn give<X: K>(_q: X, _x: X::T) -> (u32, u32) { (0, 1) }",
+            "give(Q(&3), &mut s)",
+            "give",
+        ),
+        (
+            "trait K { type T<'a>; } struct Q; impl K for Q { type T<'a> = &'a mut u32; } \
+             fn give<'a, X: K>(_q: X, _x: X::T<'a>) -> (u32, u32) { (0, 1) }",
+            "give(Q, &mut s)",
+            "give",
+        ),
         // The library of Rust.
         ("", "Err::<(u32, u32), &mut u32>(&mut s).unwrap_or((0, 1))", "unwrap_or"),
         ("", "Some(&mut s).unwrap()", "unwrap"),
@@ -462,7 +477,7 @@ fn changes_that_get_lost() {
         ("", "core::mem::replace(&mut Some(&mut s), None)", "replace"),
     ] {
         let rust = format!("{own}\npub fn one(x: u32) -> u32 {{ let mut s = x; let _ = {body}; s }}");
-        refuse(&rust, ", program.give", 2, what);
+        refuse(&rust, "give", 2, what);
     }
 
     // Where a call can stand.
@@ -477,17 +492,179 @@ fn changes_that_get_lost() {
          pub fn one(x: u32) -> u32 { a::get(x) }",
     ];
     for rust in hidden {
-        refuse(&format!("{give}\n{rust}"), ", program.give", 2, "give");
+        refuse(&format!("{give}\n{rust}"), "give", 2, "give");
     }
     let constant = "const fn give<T>(x: T) -> (u32, u32) { core::mem::forget(x); (0, 1) }\n\
                     const S: u32 = { let mut s = 5; let _ = give(&mut s); s };\n\
                     pub fn one(_x: u32) -> u32 { S }";
-    refuse(constant, ", program.S, program.give", 2, "give");
+    refuse(constant, "S give", 2, "give");
 
     let pointer = format!(
         "{give}\npub fn one(x: u32) -> u32 {{\n  let mut s = x;\n  let f: fn(_) -> (u32, u32) = give;\n  let _ = f(&mut s);\n  s\n}}"
     );
-    no(&pointer, &proof(", program.give"), "line 5: a function is called through a pointer");
+    no(&pointer, &by_names(1, "give"), "line 5: a function is called through a pointer");
+}
+
+/// If a function changes several things, all of them are results of it, in an order that comes from the lifetimes. Aeneas
+/// works it out for the trait and again for the `impl`, for the function and again for each call. Two numbers have the same
+/// type in Lean, and it took one for the other: each program here returns 7, and it could be proved that it returns 1.
+#[test]
+fn changes_that_are_taken_for_others() {
+    if missing() {
+        return;
+    }
+    let refuse = |rust: &str, names: &str, line: usize, reason: &str| {
+        no(rust, &by_names(1, names), &format!("line {line}: `change` changes more than one thing{reason}"));
+    };
+    let order = ". Aeneas orders the changed values by the lifetimes, and this `impl` does not give the same order";
+    let borrowed = "pub fn one(x: u32) -> u32 {
+        let (k, mut a, mut b) = (1, x, &x);
+        through(S(&k), &mut a, &mut b);
+        a
+    }";
+    let numbers = "pub fn one(x: u32) -> u32 {
+        let (mut a, mut b) = (x, x);
+        through(S, &mut a, &mut b);
+        a
+    }";
+
+    // A lifetime of the `impl` behind one of the two.
+    let own = format!(
+        "trait Tr {{ type T; fn change(&self, a: &mut u32, b: &mut Self::T); }}
+        struct S<'k>(&'k u32);
+        impl<'k> Tr for S<'k> {{
+            type T = &'k u32;
+            fn change(&self, a: &mut u32, b: &mut &'k u32) {{ *a = 7; *b = self.0; }}
+        }}
+        fn through<X: Tr>(s: X, a: &mut u32, b: &mut X::T) {{ s.change(a, b) }}
+        {borrowed}"
+    );
+    refuse(&own, "through S.Insts.ProgramTrSharedKU32 S.Insts.ProgramTrSharedKU32.change", 5, order);
+    let given = format!(
+        "trait Tr<T> {{ fn change(&self, a: &mut u32, b: &mut T); }}
+        struct S<'k>(&'k u32);
+        impl<'k> Tr<&'k u32> for S<'k> {{
+            fn change(&self, a: &mut u32, b: &mut &'k u32) {{ *a = 7; *b = self.0; }}
+        }}
+        fn through<T, X: Tr<T>>(s: X, a: &mut u32, b: &mut T) {{ s.change(a, b) }}
+        {borrowed}"
+    );
+    refuse(&given, "through S.Insts.ProgramTrSharedKU32 S.Insts.ProgramTrSharedKU32.change", 4, order);
+    // How it could stand in an ordinary program: something that is read word by word, with a count.
+    let read = "trait Next { type T; fn change(&mut self, count: &mut u32, to: &mut Self::T); }
+        struct Words<'k> { word: &'k u32, at: u32 }
+        impl<'k> Next for Words<'k> {
+            type T = &'k u32;
+            fn change(&mut self, count: &mut u32, to: &mut &'k u32) { self.at = 2; *count = 7; *to = self.word; }
+        }
+        fn through<N: Next>(w: &mut N, count: &mut u32, to: &mut N::T) { w.change(count, to) }
+        pub fn one(x: u32) -> u32 {
+            let (k, mut count, mut to) = (1, x, &x);
+            through(&mut Words { word: &k, at: 0 }, &mut count, &mut to);
+            count
+        }";
+    refuse(read, "through Words.Insts.ProgramNextSharedKU32 Words.Insts.ProgramNextSharedKU32.change", 5, order);
+
+    // The lifetimes of the trait in another order. Also with one more `impl` in between, and with borrows that come back.
+    let turned = "trait Tr<'u, 'v> { fn change(&self, a: &'u mut u32, b: &'v mut u32); }
+        struct S;
+        impl<'p, 'q> Tr<'q, 'p> for S { fn change(&self, a: &'q mut u32, b: &'p mut u32) { *a = 7; *b = 1; } }
+        fn through<'u, 'v, X: Tr<'u, 'v>>(s: X, a: &'u mut u32, b: &'v mut u32) { s.change(a, b) }";
+    refuse(&format!("{turned}\n{numbers}"), "through S.Insts.ProgramTr S.Insts.ProgramTr.change", 3, order);
+    let between = format!(
+        "{turned}
+        struct W<X>(X);
+        impl<'u, 'v, X: Tr<'u, 'v>> Tr<'u, 'v> for W<X> {{
+            fn change(&self, a: &'u mut u32, b: &'v mut u32) {{ self.0.change(a, b) }}
+        }}
+        {}",
+        numbers.replace("(S,", "(W(S),")
+    );
+    let names = "through S.Insts.ProgramTr S.Insts.ProgramTr.change W.Insts.ProgramTr W.Insts.ProgramTr.change";
+    refuse(&between, names, 3, order);
+    let back = "trait Tr<'u, 'v> {
+            fn change(&self, a: &'u mut (u32, u32), b: &'v mut (u32, u32)) -> (&'u mut u32, &'v mut u32);
+        }
+        struct S;
+        impl<'p, 'q> Tr<'q, 'p> for S {
+            fn change(&self, a: &'q mut (u32, u32), b: &'p mut (u32, u32)) -> (&'q mut u32, &'p mut u32) {
+                (&mut a.0, &mut b.1)
+            }
+        }
+        fn through<'u, 'v, X: Tr<'u, 'v>>(s: X, a: &'u mut (u32, u32), b: &'v mut (u32, u32)) {
+            let (p, q) = s.change(a, b);
+            *p = 7;
+            *q = 7;
+        }
+        pub fn one(x: u32) -> u32 {
+            let (mut a, mut b) = ((x, x), (1, x));
+            through(S, &mut a, &mut b);
+            a.0
+        }";
+    refuse(back, "through S.Insts.ProgramTr S.Insts.ProgramTr.change", 6, order);
+
+    // A bound that the `impl` does not have. Rust allows that.
+    let bound = format!(
+        "trait Tr {{ fn change<'a: 'b, 'b: 'b>(&self, a: &'a mut u32, b: &'b mut u32); }}
+        struct S;
+        impl Tr for S {{ fn change<'a: 'a, 'b: 'b>(&self, a: &'a mut u32, b: &'b mut u32) {{ *a = 7; *b = 1; }} }}
+        fn through<X: Tr>(s: X, a: &mut u32, b: &mut u32) {{ s.change(a, b) }}
+        {numbers}"
+    );
+    refuse(&bound, "through S.Insts.ProgramTr S.Insts.ProgramTr.change", 3, order);
+
+    // A call with a lifetime that is in a type as well, or that is `'static`.
+    let places = ", and in this call one lifetime stands in two places, or it is `'static`";
+    let called = "pub fn one(x: u32) -> u32 {
+            let (k, l, mut a, mut b) = (7, 1, x, &x);
+            through(&k, &mut a, &mut b, &l);
+            a
+        }";
+    let function = format!(
+        "fn change<'k, T: Copy>(k: &'k u32, a: &mut u32, b: &mut T, l: T) where 'k: 'k {{ *a = *k; *b = l; }}
+        fn through<'z>(k: &'z u32, a: &mut u32, b: &mut &'z u32, l: &'z u32) {{
+            change::<'z, &'z u32>(k, a, b, l)
+        }}
+        {called}"
+    );
+    refuse(&function, "through change", 3, places);
+    let method = format!(
+        "struct S<'k> {{ k: &'k u32 }}
+        impl<'k> S<'k> {{ fn change<T: Copy>(&self, a: &mut u32, b: &mut T, l: T) {{ *a = *self.k; *b = l; }} }}
+        fn through<'z>(k: &'z u32, a: &mut u32, b: &mut &'z u32, l: &'z u32) {{
+            S::<'z>::change::<&'z u32>(&S {{ k }}, a, b, l)
+        }}
+        {called}"
+    );
+    refuse(&method, "through S.change", 4, places);
+    let for_ever = "struct S<'k> { k: &'k u32 }
+        impl<'k> S<'k> { fn change(&self, a: &mut u32, b: &mut &'k u32, l: &'k u32) { *a = *self.k; *b = l; } }
+        pub fn one(x: u32) -> u32 {
+            let mut a = x;
+            let mut b: &'static u32 = &9;
+            S::<'static>::change(&S { k: &7 }, &mut a, &mut b, &1);
+            a
+        }";
+    refuse(for_ever, "S.change", 6, places);
+}
+
+#[path = "programs/order.rs"]
+mod order;
+
+/// Functions that change several things, written as the messages say. Here the claim is true, in Rust and in Lean.
+#[test]
+fn changes_that_come_in_order() {
+    assert_eq!([0, 3, u32::MAX].map(order::one), [7; 3]);
+    if missing() {
+        return;
+    }
+    let proof = by_names(
+        7,
+        "reads read skip Read.skip.default Pair.Insts.ProgramReadSharedAU32 Pair.Insts.ProgramReadSharedAU32.read \
+         twos two back S.Insts.ProgramTwo S.Insts.ProgramTwo.two S.Insts.ProgramTwo.back puts put put_for larger",
+    );
+    let v = ask_about(&SPEC.replace("r.val = 1", "r.val = 7"), include_str!("programs/order.rs"), &proof);
+    assert!(matches!(v, Verdict::Proved(_)), "{v:?}");
 }
 
 /// The translation follows these changes, so the rule about changes that get lost lets them through.

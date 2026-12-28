@@ -9,7 +9,7 @@ First version.
 - Specifications that a person approves and nothing else can change, checked candidates, counterexamples.
 - Backends: EVM bytecode with z3 (`evm`), Rust with Verus (`verus`), Lean 4 (`lean`), and Rust through Aeneas
   into Lean (`aeneas`).
-- What Aeneas and Verus say about Rust's library is compared with Rust, in 13,493 and in 9,686 calls. With Aeneas a program may
+- What Aeneas and Verus say about Rust's library is compared with Rust, in 13,505 and in 9,686 calls. With Aeneas a program may
   use only what agreed.
 - `mantis init --code`: a proof about EVM bytecode that is there already and stays as it is.
 - `mantis prove`: agents that work side by side, with limits, a complete transcript, and runs that go on after a crash.

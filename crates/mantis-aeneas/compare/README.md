@@ -15,7 +15,7 @@ this and nothing else.** The list belongs to one release of Aeneas, named in its
 
 ## What it found
 
-1,460 functions with 13,493 calls, with numbers at the edges of all twelve integer types. In the tested release these differ:
+1,463 functions with 13,505 calls, with numbers at the edges of all twelve integer types. In the tested release these differ:
 
 | Rust | Aeneas | Mantis |
 |---|---|---|
@@ -27,9 +27,11 @@ this and nothing else.** The list belongs to one release of Aeneas, named in its
 | `==` of two `Vec` asks `!=` of what is in them | asks `==` | refuses a function `ne` of the program |
 | `step_by(3)` passes over two values when it is asked for the next one | does that one call earlier | refuses it with an `impl Iterator` of the program, and in a generic function |
 | after `give(&mut s)`, `s` is what it was, with `fn give<T>(_x: T) -> (u32, u32)` | `s` is the second number of the pair | refuses everything in the place of a type parameter through which something else can be changed |
+| a method of a trait changes two things, and each of them gets its value | can give one the value of the other | refuses an `impl` from which the changed things come in another order than from the trait |
+| so does a function that is called as `f::<'a, &'a u32>(..)` | can give one the value of the other | refuses such a lifetime if the function changes more than one thing |
 
-All are marked with `differs` and tested to differ, so that a release that corrects one is noticed. The last one is about the
-translation of a call and not about the library.
+All are marked with `differs` and tested to differ, so that a release that corrects one is noticed. The last three are about the
+translation of calls and not about the library.
 
 ## A new function
 

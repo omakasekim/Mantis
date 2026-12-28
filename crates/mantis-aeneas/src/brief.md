@@ -68,6 +68,10 @@ Rules:
   `&mut`, no value with one in it, no closure that changes a variable outside of it. So write
   `match v.get_mut(i) { Some(x) => *x = 1, None => {} }` and not `v.get_mut(i).unwrap()` or `v.get_mut(i)?`, and give a
   function only closures that read. A parameter `&mut T` is fine, as in `core::mem::swap(&mut a, &mut b)`.
+- If a method of a trait changes more than one thing (`&mut self` is one), a `&mut` to something that has a lifetime of the
+  `impl` stands before the others, as in `fn next(&mut self, to: &mut Self::T, count: &mut u32)`. The lifetimes after `impl`
+  stand in the order in which the trait gets them, and the method has the same bounds in both. A call leaves the lifetimes
+  out: `f(x, y)` and not `f::<'a, &'a u32>(x, y)`.
 - Arithmetic is between values: for `x: &u32`, write `*x * 3` and not `x * 3`. No `match` on a `char`, no `==` of texts and
   no `break` out of a loop around the inner one.
 - After `%` for signed numbers there has to be a literal such as `10`, or a constant that is one. A range of signed numbers
