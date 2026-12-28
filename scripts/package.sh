@@ -73,8 +73,9 @@ env -i HOME="$work/home" PATH="/usr/bin:/bin:/usr/sbin:/sbin" TMPDIR="$work" "$w
 # The home is new, the checkers are those of this computer.
 checkers=("ELAN_HOME=${ELAN_HOME:-$HOME/.elan}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}")
 for v in "${!MANTIS_@}"; do checkers+=("$v=${!v}"); done
-env -i HOME="$work/home" PATH="$work/home/.local/bin:$PATH" TMPDIR="$work" "${checkers[@]}" \
-    scripts/smoke.sh "$version" ${need//,/ }
+asked=("$version")
+while read -r -d , backend; do [ -z "$backend" ] || asked+=("$backend"); done <<<"$need,"
+env -i HOME="$work/home" PATH="$work/home/.local/bin:$PATH" TMPDIR="$work" "${checkers[@]}" scripts/smoke.sh "${asked[@]}"
 env -i HOME="$work/home" PATH="/usr/bin:/bin:/usr/sbin:/sbin" TMPDIR="$work" "$work/new/$name/install.sh" --uninstall
 [ ! -e "$work/home/.local/bin/mantis" ]
 echo "$out/$name.tar.gz"

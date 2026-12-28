@@ -73,4 +73,4 @@ for backend in $here; do
     expect 0 mantis init "$backend" --example "$backend/$example"
     through "$backend" "$need"
 done
-echo "smoke: init, approve, check, bundle and recheck work with" $here
+echo "smoke: init, approve, check, bundle and recheck work with ${here//$'\n'/ }"
