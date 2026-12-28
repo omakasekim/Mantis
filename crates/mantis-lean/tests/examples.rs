@@ -59,7 +59,7 @@ fn a_proof_can_be_checked_again_with_lean_alone() {
     let candidate = Candidate { files: files(&dir.join("good")) };
     let v = lean().check(&task(files(&dir.join("spec"))), &candidate, &work().limits).unwrap();
     let Verdict::Proved(mut p) = v else { panic!("{v:?}") };
-    let lean_root = toolchain();
+    let lean_root = lean().toolchain().unwrap();
     let run = |evidence: &std::collections::BTreeMap<String, String>| {
         let w = work();
         for (path, text) in evidence {
@@ -71,7 +71,7 @@ fn a_proof_can_be_checked_again_with_lean_alone() {
             .args(&p.recheck[1..])
             .current_dir(&w.limits.work)
             .env("LEAN", lean_root.join("bin/lean"))
-            .env("LEAN_SYSROOT", &lean_root)
+            .env("LEAN_SYSROOT", lean_root)
             .output()
             .unwrap();
         (
@@ -85,16 +85,4 @@ fn a_proof_can_be_checked_again_with_lean_alone() {
     *s = s.replace("by simp [total, go_eq]", "by sorry");
     let (ok, text) = run(&p.evidence);
     assert!(!ok && text.contains("The proof does not hold."), "{text}");
-}
-
-/// Where the tests find Lean: as the backend does.
-fn toolchain() -> std::path::PathBuf {
-    if let Some(p) = std::env::var_os("MANTIS_LEAN_TOOLCHAIN") {
-        return p.into();
-    }
-    let t = std::path::Path::new(&std::env::var_os("HOME").unwrap()).join(".elan/toolchains");
-    let mut all: Vec<_> = std::fs::read_dir(t).unwrap().map(|e| e.unwrap().path()).collect();
-    all.retain(|p| p.to_str().is_some_and(|s| !s.contains("-rc") && !s.contains("nightly")));
-    all.sort();
-    all.pop().unwrap()
 }

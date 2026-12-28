@@ -16,6 +16,7 @@ mod text;
 mod toolchain;
 mod twin;
 
+use std::path::Path;
 use std::sync::OnceLock;
 
 use mantis_core::{Backend, Candidate, Counterexample, Failure, Limits, Task, Trusted, Verdict};
@@ -46,6 +47,11 @@ impl LeanBackend {
 
     fn tools(&self) -> Result<&check::Tools, Failure> {
         self.tools.get_or_init(|| check::Tools::new(self.setup.clone())).as_ref().map_err(Clone::clone)
+    }
+
+    /// The folder of the Lean that is used.
+    pub fn toolchain(&self) -> Result<&Path, Failure> {
+        Ok(&self.tools()?.lean.root)
     }
 
     /// The goals in Solution.lean: at a line, or at its errors and holes.

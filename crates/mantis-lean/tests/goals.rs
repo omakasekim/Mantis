@@ -59,14 +59,11 @@ fn a_library_beside_lean() {
         .unwrap();
     let trusted = lean().available().unwrap();
     assert!(!trusted.is_empty());
-    let Some(root) = std::env::var_os("MANTIS_LEAN_TOOLCHAIN").or_else(|| std::env::var_os("LEAN_SYSROOT")) else {
-        eprintln!("not tested: MANTIS_LEAN_TOOLCHAIN does not say where Lean is");
-        return;
-    };
-    let done = std::process::Command::new(std::path::Path::new(&root).join("bin/lean"))
+    let root = lean().toolchain().unwrap();
+    let done = std::process::Command::new(root.join("bin/lean"))
         .args(["-o", "Extra.olean", "Extra.lean"])
         .current_dir(dir.path())
-        .env("LEAN_SYSROOT", &root)
+        .env("LEAN_SYSROOT", root)
         .status()
         .unwrap();
     assert!(done.success());
