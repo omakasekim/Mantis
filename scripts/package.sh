@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # Makes the archive of a release for this system, and tries it in a throwaway home.
 #
-#   scripts/package.sh [--out DIR] [--target TRIPLE]
+#   scripts/package.sh [--out DIR] [--target TRIPLE] [--need BACKEND,...]
 #
+# It is tried with every backend that is installed. Those of --need have to be.
 # On Linux the program is linked with musl and runs on any distribution (needs the target
 # <arch>-unknown-linux-musl of rustup, and musl-gcc). Prints the path of the archive last.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$ROOT"
-out="$ROOT/dist" target=""
+out="$ROOT/dist" target="" need=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) out=${2:?--out needs a folder}; shift 2 ;;
         --target) target=${2:?--target needs a triple}; shift 2 ;;
+        --need) need=${2:?--need needs backends}; shift 2 ;;
         -h | --help) awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
         *) echo "package: unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -69,7 +71,7 @@ if [ "$system" = macos ]; then
 fi
 env -i HOME="$work/home" PATH="/usr/bin:/bin:/usr/sbin:/sbin" TMPDIR="$work" "$work/new/$name/install.sh"
 env -i HOME="$work/home" PATH="$work/home/.local/bin:$PATH" TMPDIR="$work" ELAN_HOME="${ELAN_HOME:-$HOME/.elan}" \
-    scripts/smoke.sh "$version"
+    scripts/smoke.sh "$version" ${need//,/ }
 env -i HOME="$work/home" PATH="/usr/bin:/bin:/usr/sbin:/sbin" TMPDIR="$work" "$work/new/$name/install.sh" --uninstall
 [ ! -e "$work/home/.local/bin/mantis" ]
 echo "$out/$name.tar.gz"

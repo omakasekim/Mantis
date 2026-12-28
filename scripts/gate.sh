@@ -139,7 +139,9 @@ part_release() {
     say "mantis $version, $(($(wc -c <"$TARGET/ship/release/mantis") / 1024)) KiB"
 }
 part_package() {
-    scripts/package.sh --out "$out" || { say "$(last)"; return 1; }
+    local names=",$need,"
+    names=${names/,all,/,lean,evm,verus,}
+    scripts/package.sh --out "$out" ${need:+--need "$names"} || { say "$(last)"; return 1; }
     say "$(last)"
 }
 
