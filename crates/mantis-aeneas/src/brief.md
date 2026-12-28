@@ -72,8 +72,10 @@ Rules:
   `impl` stands before the others, as in `fn next(&mut self, to: &mut Self::T, count: &mut u32)`. The lifetimes after `impl`
   stand in the order in which the trait gets them, and the method has the same bounds in both. A call leaves the lifetimes
   out: `f(x, y)` and not `f::<'a, &'a u32>(x, y)`.
-- Arithmetic is between values: for `x: &u32`, write `*x * 3` and not `x * 3`. No `match` on a `char`, no `==` of texts and
-  no `break` out of a loop around the inner one.
+- A `&mut` that a function gives back has the lifetime with which it came, as in `fn f<'a>(x: &'a mut u32) -> &'a mut u32`,
+  and not a shorter one. Otherwise Aeneas says "Could not find var for symbolic value".
+- Arithmetic is between values: for `x: &u32`, write `*x * 3` and not `x * 3`. No `match` on a `char` and no `==` of texts.
+  In a loop inside of another one there is no `return`, and no `break` or `continue` of the outer one.
 - After `%` for signed numbers there has to be a literal such as `10`, or a constant that is one. A range of signed numbers
   cannot be gone through from its end. `Clone` and `Debug` are derived and not written, and there is no `fn ne` and no
   `fn fmt` in the program.
