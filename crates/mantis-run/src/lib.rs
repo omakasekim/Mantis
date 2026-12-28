@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -14,6 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod filter;
 mod folder;
 pub use folder::Folder;
 
@@ -132,11 +135,14 @@ pub fn containment() -> &'static Containment {
                 return Containment::None("bubblewrap (bwrap) is not installed".into());
             };
             let mut c = Command::new(bwrap);
+            let filter = no_processes(&mut c);
             c.args(["--unshare-all", "--die-with-parent", "--ro-bind", "/", "/", "--", "/bin/true"]);
-            if works(c) {
+            if filter.is_ok() && works(c) {
                 return Containment::Bubblewrap;
             }
-            return Containment::None("bubblewrap is installed, but the system does not let it make namespaces".into());
+            return Containment::None(
+                "bubblewrap is installed, but the system does not let it make namespaces or filter system calls".into(),
+            );
         }
         Containment::None("there is no sandbox that Mantis knows on this system".into())
     })
@@ -145,6 +151,20 @@ pub fn containment() -> &'static Containment {
 /// Where bubblewrap is, if it is installed.
 pub fn bubblewrap() -> Option<PathBuf> {
     ["/usr/bin/bwrap", "/usr/local/bin/bwrap", "/bin/bwrap"].into_iter().map(PathBuf::from).find(|p| p.exists())
+}
+
+/// Has bubblewrap start a program that can start no others. The file has to live until bubblewrap runs.
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn no_processes(bwrap: &mut Command) -> Result<Option<File>, String> {
+    let f = filter::no_processes().map_err(|e| format!("the filter for system calls: {e}"))?;
+    bwrap.arg("--seccomp").arg(std::os::fd::AsRawFd::as_raw_fd(&f).to_string());
+    Ok(Some(f))
+}
+
+/// Linux on other processors has no filter here: a program could start others there, inside of its sandbox.
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+fn no_processes(_: &mut Command) -> Result<Option<File>, String> {
+    Ok(None)
 }
 
 /// A path as a string of the profile language. `None` for what could end the string or is not text.
@@ -184,7 +204,9 @@ fn seatbelt_profile(job: &Job) -> Result<String, String> {
     Ok(s)
 }
 
-fn command(job: &Job) -> Result<Command, String> {
+/// The command, and a file that has to live until it runs.
+fn command(job: &Job) -> Result<(Command, Option<File>), String> {
+    let mut filter = None;
     let mut c = match containment() {
         Containment::Seatbelt => {
             let mut c = Command::new(SEATBELT);
@@ -206,7 +228,13 @@ fn command(job: &Job) -> Result<Command, String> {
         Containment::Bubblewrap => {
             let mut c = Command::new(bubblewrap().ok_or("bubblewrap is gone")?);
             c.args(["--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL"]);
-            for p in ["/usr", "/lib", "/lib64", "/bin", "/etc/ld.so.cache", "/nix/store"] {
+            if !job.fork {
+                filter = no_processes(&mut c)?;
+            }
+            // One that starts no others needs the libraries of the system, but not its programs.
+            let system: &[&str] =
+                if job.fork { &["/usr", "/bin"] } else { &["/usr/lib", "/usr/lib64", "/usr/local/lib"] };
+            for p in system.iter().chain(&["/lib", "/lib64", "/etc/ld.so.cache", "/nix/store"]) {
                 c.args(["--ro-bind-try", p, p]);
             }
             c.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
@@ -226,7 +254,7 @@ fn command(job: &Job) -> Result<Command, String> {
     for (k, v) in &job.env {
         c.env(k, v);
     }
-    Ok(c)
+    Ok((c, filter))
 }
 
 /// Ends a job when Mantis is gone. It is this process that keeps the limits, so after `kill -9` or a crash nobody would,
@@ -276,7 +304,7 @@ pub fn run(job: &Job) -> Result<Done, String> {
         write: job.write.iter().map(real).collect::<Result<_, _>>()?,
         ..job.clone()
     };
-    let mut c = command(&job)?;
+    let (mut c, _filter) = command(&job)?;
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // It lives until the end of this function, and with it the number of the group belongs to nobody else.
     // Bubblewrap needs none, it has `--die-with-parent`.
@@ -462,9 +490,11 @@ mod tests {
         assert!(text.contains("path=Some(\"/some/where\")"), "{text} {}", String::from_utf8_lossy(&d.stderr));
     }
 
+    /// In a thread, which it can have although it may not start another program.
     #[test]
     fn says_its_library_path() {
-        println!("path={:?}", std::env::var_os("DYLD_FALLBACK_LIBRARY_PATH"));
+        let say = || println!("path={:?}", std::env::var_os("DYLD_FALLBACK_LIBRARY_PATH"));
+        std::thread::spawn(say).join().unwrap();
     }
 
     #[test]
@@ -585,10 +615,13 @@ mod tests {
             let j = sh(&format!("/usr/bin/nc -z -w 2 127.0.0.1 {port}"), "net");
             assert!(!run(&j).unwrap().ok());
         }
+        let mut j = sh("echo here; /usr/bin/id && echo ran", "exec");
         if cfg!(target_os = "macos") {
-            let mut j = sh("/usr/bin/id && echo ran", "exec");
-            j.fork = false;
-            assert!(run(&j).unwrap().stdout.is_empty());
+            // The other shell, without the door.
+            j.program = "/bin/bash".into();
         }
+        assert!(run(&j).unwrap().stdout.ends_with(b"ran\n"));
+        j.fork = false;
+        assert_eq!(run(&j).unwrap().stdout, b"here\n");
     }
 }

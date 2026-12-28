@@ -28,7 +28,8 @@ two minutes if you have not set another. A run has limits for attempts, repeats 
 
 **Reach out of a check.** What an agent writes can be code that runs while it is checked (tactics in Lean, macros). Checkers
 run without network, without your environment, and with write access to a temporary folder only: `sandbox-exec` on macOS,
-bubblewrap on Linux. `mantis doctor` says whether this works on your computer. If it does not, results carry a warning.
+bubblewrap on Linux. A checker that needs no other program, such as Lean, cannot start any. `mantis doctor` says whether this
+works on your computer. If it does not, results carry a warning.
 
 ## What a person who gets a bundle does not have to believe
 

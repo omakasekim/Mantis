@@ -76,8 +76,8 @@ cannot hold together, and when no claim speaks of a function. It tries this with
 - `Shim.lean` and `Gate.lean` of Mantis, about 770 lines, which are the judge, and the program around them. They are in every
   bundle.
 - That the specification says what is meant.
-- That the sandbox held while the candidate was compiled. On macOS this is tested. The way through bubblewrap on Linux is
-  written, but was not tested by us yet. Without a sandbox the result says so.
+- That the sandbox held while the candidate was compiled: `sandbox-exec` on macOS, bubblewrap with a filter for system calls on
+  Linux. The tests try to get out of both. Without a sandbox the result says so.
 
 Each result lists these parts with version and SHA-256.
 
