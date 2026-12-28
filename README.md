@@ -73,7 +73,8 @@ scripts/install.sh
 
 You need a checker as well. One is enough, and the smallest is **z3** 4.8 or newer for `evm` (`brew install z3` or
 `apt install z3`). The others are a release of [**Verus**](https://github.com/verus-lang/verus/releases) for `verus`, **Lean**
-4.33.1 or newer for `lean` (from [elan](https://github.com/leanprover/elan)), and [several things](docs/aeneas.md) for `aeneas`.
+4.33.1 or newer for `lean` (from [elan](https://github.com/leanprover/elan)), and [several things](docs/aeneas.md) for `aeneas`,
+which has only been tried on macOS so far.
 On Linux, `bubblewrap` keeps agents and candidates from changing your files. `mantis doctor` says what is there and how to get
 the rest. With all of them:
 
