@@ -2,9 +2,9 @@
 
 All notable changes to Mantis. 0.X.0 brings features, 0.0.X fixes.
 
-## Unreleased
+## 0.1.0 (2026-12-28)
 
-First version.
+The first release.
 
 - Specifications that a person approves and nothing else can change, checked candidates, counterexamples.
 - Backends: EVM bytecode with z3 (`evm`), Rust with Verus (`verus`), Lean 4 (`lean`), and Rust through Aeneas
