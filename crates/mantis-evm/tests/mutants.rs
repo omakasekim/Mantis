@@ -24,9 +24,10 @@ fn notes(asm: &str, listing: &str) -> String {
 /// An example that is right: its name, the task and the code.
 fn example(name: &str) -> (Task, Candidate) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/evm").join(name);
-    let read = |folder: &str| {
-        let e = std::fs::read_dir(root.join(folder)).unwrap().next().unwrap().unwrap();
-        BTreeMap::from([(e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).unwrap())])
+    let read = |folder: &str| -> BTreeMap<String, String> {
+        let all = std::fs::read_dir(root.join(folder)).unwrap().map(|e| e.unwrap());
+        all.map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).unwrap()))
+            .collect()
     };
     let task = Task { name: name.into(), backend: "evm".into(), spec: read("spec"), notes: String::new() };
     (task, Candidate { files: read("good") })
@@ -73,7 +74,11 @@ fn changed_bytes(name: &str, r: &mut Rng, each: u64) {
     let (task, good) = example(name);
     let Verdict::Proved(p) = Evm.check(&task, &good, &limits()).unwrap() else { panic!("{name} is not proved") };
     let hex = p.evidence["bytecode.hex"].trim().to_string();
-    let notes = notes(&good.files["code.easm"], &p.evidence["bytecode.txt"]);
+    let notes = match good.files.get("code.easm") {
+        Some(asm) => notes(asm, &p.evidence["bytecode.txt"]),
+        // What is given as bytes has its notes in a file of their own, if it needs any.
+        None => good.files.get("code.inv").cloned().unwrap_or_default(),
+    };
     let mut count = Count::default();
     for _ in 0..each {
         let mut code: Vec<u8> =
