@@ -216,7 +216,8 @@ fn command(job: &Job) -> Result<Command, String> {
             for p in &job.write {
                 c.arg("--bind").arg(p).arg(p);
             }
-            c.arg("--chdir").arg(&job.cwd).arg("--").arg(&job.program);
+            // Where it is, it can be, also if it may not read what lies there.
+            c.arg("--dir").arg(&job.cwd).arg("--chdir").arg(&job.cwd).arg("--").arg(&job.program);
             c
         }
         Containment::None(_) => Command::new(&job.program),
