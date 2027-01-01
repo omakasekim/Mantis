@@ -2,6 +2,11 @@
 
 All notable changes to Mantis. 0.X.0 brings features, 0.0.X fixes.
 
+## Unreleased
+
+- `evm`: a function may change several variables that share a slot if `modifies` names them all. Right code that did so was
+  refused, and the counterexample said that something else had changed.
+
 ## 0.1.0 (2026-12-28)
 
 The first release.

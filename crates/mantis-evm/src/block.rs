@@ -29,6 +29,9 @@ enum Extent {
     Mapping(u32, u32),
 }
 
+/// The slots where something may change, when it may, and the bits of each that may.
+type Place = (T, T, Vec<(u32, u32)>);
+
 pub struct Part<'s, 'a> {
     pub a: &'a Arena,
     pub spec: &'s Spec<'a>,
@@ -180,18 +183,29 @@ impl<'s, 'a> Part<'s, 'a> {
             }
             let (x, y) = (a.select(old, s), a.select(new, s));
             let mut any = vec![a.eq(x, y)];
+            // Fields of one slot can change together, so they are one place with several pieces.
+            let mut fields: Vec<Place> = vec![];
+            let mut places: Vec<Place> = vec![];
             for w in self.allowed.iter().filter(|w| w.transient == transient) {
-                let (here, off, n) = match w.what {
-                    Extent::Mapping(key, n) => (a.member(s, w.slot, key), 0, n),
-                    Extent::Field(off, n) => (a.eq(s, w.slot), off, n),
-                };
-                // What lies in the same slot beside it stays as it is.
-                let mut same = vec![here, w.possible];
-                if off > 0 {
-                    same.push(a.eq(a.extract(off - 1, 0, x), a.extract(off - 1, 0, y)));
+                match w.what {
+                    Extent::Mapping(key, n) => places.push((a.member(s, w.slot, key), w.possible, vec![(0, n)])),
+                    Extent::Field(off, n) => match fields.iter_mut().find(|f| f.0 == w.slot && f.1 == w.possible) {
+                        Some(f) => f.2.push((off, off + n)),
+                        None => fields.push((w.slot, w.possible, vec![(off, off + n)])),
+                    },
                 }
-                if off + n < 256 {
-                    same.push(a.eq(a.extract(255, off + n, x), a.extract(255, off + n, y)));
+            }
+            places.extend(fields.into_iter().map(|(slot, possible, bits)| (a.eq(s, slot), possible, bits)));
+            for (here, possible, mut bits) in places {
+                // What lies in the same slot beside it stays as it is.
+                let mut same = vec![here, possible];
+                bits.sort_unstable();
+                let mut at = 0;
+                for (from, to) in bits.into_iter().chain([(256, 256)]) {
+                    if from > at {
+                        same.push(a.eq(a.extract(from - 1, at, x), a.extract(from - 1, at, y)));
+                    }
+                    at = at.max(to);
                 }
                 any.push(a.and(&same));
             }

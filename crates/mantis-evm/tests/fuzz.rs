@@ -84,6 +84,21 @@ fn storage_that_meets_what_is_said_of_all_of_it() {
 }
 
 #[test]
+fn fields_that_share_a_slot_change_together() {
+    let spec = "storage uint64 low at 0\nstorage bool open at 0 offset 8\nstorage uint64 high at 0 offset 24\n\
+                function f(uint64 v)\n  reverts when callvalue != 0\n  modifies high, low\n  \
+                ensures low == v && high == v";
+    let code = |keep: &str| {
+        let body = "PUSH 4 CALLDATALOAD DUP1 PUSH 64 SHR PUSH fail JUMPI DUP1 PUSH 192 SHL OR";
+        function("f(uint64)", 1, &format!("{body} PUSH0 SLOAD PUSH {keep} AND OR PUSH0 SSTORE STOP"))
+    };
+    // What lies between them, `open` among it, is kept, or only the rest of it.
+    let between = format!("0x{}{}", "f".repeat(32), "0".repeat(16));
+    let but_open = format!("0x{}{}", "f".repeat(30), "0".repeat(18));
+    finds(spec, &code(&but_open), &code(&between), 2000, "only what `modifies` names has changed");
+}
+
+#[test]
 fn that_there_is_one() {
     let spec = "function some(uint256[] xs) returns (uint256 m)\n  reverts when callvalue != 0 || xs.length == 0\n  \
                 may revert when calldata.size > 2**20\n  ensures exists i in 0..xs.length: xs[i] == m";
