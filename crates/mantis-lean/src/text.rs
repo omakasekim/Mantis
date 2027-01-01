@@ -183,8 +183,8 @@ pub fn look(path: &str, text: &str) -> Result<(), Refusal> {
             i += 1;
         }
         let word: String = s[start..i].iter().collect();
-        // `0#w` is a number with its width.
-        let literal = start > 1 && is_word(s[start - 2]) && !word.starts_with("eval");
+        // `0#w` is a number with its width. Behind a number too, Lean reads `#eval` and `#guard` as commands.
+        let literal = start > 1 && is_word(s[start - 2]) && !["eval", "guard"].iter().any(|c| word.starts_with(c));
         if start > 0
             && s[start - 1] == '#'
             && k[start] == Kind::Code
@@ -366,6 +366,8 @@ mod tests {
         for t in [
             "#eval 1",
             "def x := 0#eval 1",
+            "def x := 0#guard (1 + 1 == 2)",
+            "def x := 0#guard_msgs in",
             "#guard_msgs in",
             "macro \"x\" : tactic => `(tactic| rfl)",
             "partial def f := f",
