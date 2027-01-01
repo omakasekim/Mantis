@@ -145,6 +145,34 @@ fn the_specification_cannot_be_changed_here() {
     assert!(c.call("get_task", json!({})).unwrap_err().contains("not the one that was approved"));
 }
 
+/// Whoever proposes is told that it is recorded, so a person has to find each one.
+#[test]
+fn proposals_at_the_same_moment_are_all_kept() {
+    let p = Project::new("");
+    let mut c = Client::new(&p);
+    // As long as the schema allows, which counts characters and not bytes.
+    let reason = |id: usize| format!("{id:05}{}", "가".repeat(19_995));
+    let calls: Vec<String> = (0..24)
+        .map(|id| {
+            let params = json!({"name": "propose_spec_change", "arguments": {"reason": reason(id)}});
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}).to_string()
+        })
+        .collect();
+    c.send(&calls.join("\n"));
+    for _ in &calls {
+        let a = c.read();
+        assert_eq!(a["result"]["structuredContent"]["recorded"], true, "{a}");
+    }
+    let kept: std::collections::BTreeSet<String> = std::fs::read_dir(p.path("p/.mantis/proposals"))
+        .unwrap()
+        .map(|f| serde_json::from_slice::<Value>(&std::fs::read(f.unwrap().path()).unwrap()).unwrap())
+        .map(|v| v["reason"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(kept, (0..24).map(reason).collect());
+    let e = c.call("propose_spec_change", json!({"reason": "x".repeat(20_001)})).unwrap_err();
+    assert!(e.contains("reason must have"), "{e}");
+}
+
 #[test]
 fn many_calls_at_once_are_all_answered() {
     let p = Project::new("");

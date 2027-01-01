@@ -6,6 +6,8 @@ All notable changes to Mantis. 0.X.0 brings features, 0.0.X fixes.
 
 - `evm`: a function may change several variables that share a slot if `modifies` names them all. Right code that did so was
   refused, and the counterexample said that something else had changed.
+- MCP: proposals for the specification that come at the same moment are all kept. Each was called recorded, and the last one
+  replaced the others. A reason may have 20,000 characters in every script, as the schema says, and not 20,000 bytes.
 
 ## 0.1.0 (2026-12-28)
 

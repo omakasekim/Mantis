@@ -18,7 +18,7 @@ use crate::cli::{Spot, Tools};
 use crate::project::{Pinned, Project};
 use crate::prove::State;
 use crate::report::{Report, short_evidence};
-use crate::util::{Files, iso, now_ms, read_tree, write_atomic};
+use crate::util::{Files, iso, now_ms, read_tree, write_new};
 use crate::verify::{self, Room};
 
 const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
@@ -316,7 +316,7 @@ impl Server {
             }
             "propose_spec_change" => {
                 let a: Proposal = parse(args)?;
-                if a.reason.trim().is_empty() || a.reason.len() > 20_000 {
+                if a.reason.trim().is_empty() || a.reason.chars().count() > 20_000 {
                     return Err("wrong arguments: reason must have 1 to 20000 characters".into());
                 }
                 let p = self.project()?;
@@ -328,8 +328,12 @@ impl Server {
                     "files": a.files
                 }))
                 .expect("plain data");
-                let path = p.state().join("proposals").join(format!("{at}.json"));
-                write_atomic(&path, text.as_bytes())?;
+                let folder = p.state().join("proposals");
+                // Several can come at the same moment, and a person has to see each of them.
+                let mut name = at;
+                while !write_new(&folder.join(format!("{name}.json")), text.as_bytes())? {
+                    name += 1;
+                }
                 Ok(json!({"recorded": true, "note": "A person decides. Until then the approved specification counts."}))
             }
             "get_run_report" => {

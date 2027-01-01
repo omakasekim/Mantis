@@ -36,22 +36,33 @@ pub fn iso(ms: u64) -> String {
 
 /// Either the old content is there afterwards or the new one, also after a loss of power.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let folder = path.parent().ok_or("no folder")?;
-    let go = || -> std::io::Result<()> {
-        fs::create_dir_all(folder)?;
-        let mut t = tempfile::Builder::new().prefix(".new-").tempfile_in(folder)?;
-        t.write_all(bytes)?;
-        t.as_file().sync_all()?;
-        // tempfile makes files for the owner alone; these are ordinary files of a project.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            t.as_file().set_permissions(fs::Permissions::from_mode(0o644))?;
-        }
-        t.persist(path).map_err(|e| e.error)?;
-        fs::File::open(folder)?.sync_all()
-    };
-    go().map_err(|e| format!("cannot write {}: {e}", path.display()))
+    put(path, bytes, true).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// Writes a file of its own: if one with this name is there, or comes there at the same moment, it stays as it is, and the
+/// answer is false.
+pub fn write_new(path: &Path, bytes: &[u8]) -> Result<bool, String> {
+    match put(path, bytes, false) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(format!("cannot write {}: {e}", path.display())),
+    }
+}
+
+fn put(path: &Path, bytes: &[u8], replace: bool) -> std::io::Result<()> {
+    let folder = path.parent().ok_or_else(|| std::io::Error::other("no folder"))?;
+    fs::create_dir_all(folder)?;
+    let mut t = tempfile::Builder::new().prefix(".new-").tempfile_in(folder)?;
+    t.write_all(bytes)?;
+    t.as_file().sync_all()?;
+    // tempfile makes files for the owner alone; these are ordinary files of a project.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        t.as_file().set_permissions(fs::Permissions::from_mode(0o644))?;
+    }
+    if replace { t.persist(path) } else { t.persist_noclobber(path) }.map_err(|e| e.error)?;
+    fs::File::open(folder)?.sync_all()
 }
 
 /// The text of a file that may come from anybody: a real file, UTF-8, and no longer than `max`.
@@ -199,6 +210,18 @@ mod tests {
         std::os::unix::fs::symlink("/etc/hosts", d.path().join("link")).unwrap();
         assert!(read_tree(d.path(), true).unwrap_err().contains("links are not followed"));
         assert!(write_tree(d.path(), &[("../x".to_string(), String::new())].into()).is_err());
+    }
+
+    #[test]
+    fn a_new_file_replaces_none() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("a/b.txt");
+        assert_eq!(write_new(&path, b"1"), Ok(true));
+        assert_eq!(write_new(&path, b"2"), Ok(false));
+        assert_eq!(fs::read(&path).unwrap(), b"1");
+        write_atomic(&path, b"3").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"3");
+        assert_eq!(fs::read_dir(d.path().join("a")).unwrap().count(), 1);
     }
 
     #[test]
