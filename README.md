@@ -80,20 +80,20 @@ the rest. With all of them:
 
 ```
 $ mantis doctor
-mantis 0.1.0
+mantis 0.1.1
 ok        backend evm        z3 [Z3 version 5.5.0 - 64 bit]
-                             mantis-evm: its reading of the specification, of EVM bytecode, and what it asks z3 [0.1.0]
+                             mantis-evm: its reading of the specification, of EVM bytecode, and what it asks z3 [0.1.1]
 ok        backend verus      Verus, which turns Rust with its annotations into questions for a solver and 3 of its files [0.202…
                              the Rust compiler, whose front end Verus uses [1.100.1-aarch64-apple-darwin]
 ok        backend lean       Lean, its kernel and elaborator and 5 of its files [Lean (version 4.33.1, arm64-apple-darwin24.6.0…
-                             Mantis, the programs Shim.lean and Gate.lean that give the kernel what it checks [0.1.0]
+                             Mantis, the programs Shim.lean and Gate.lean that give the kernel what it checks [0.1.1]
                              nanoda, a second kernel in Rust, asked beside the first [nanoda_bin 0.4.17]
 ok        backend aeneas     Aeneas, which translates the program to Lean [aeneas nightly-2026.12.27-fc4a884]
                              Charon, which reads Rust for Aeneas and 1 of its files [0.1.343 (bea3fcc27f625ee05ffe2a1acd1d761e8…
                              the Rust compiler, whose front end Charon uses [nightly-2026-11-25]
                              Lean, its kernel and elaborator and 6 of its files [Lean (version 4.38.0-rc2, arm64-apple-darwin24…
                              the compiled library Aeneas, AeneasMeta (816 files, hash of their hashes) and 8 of its files [as f…
-                             Mantis, the programs Shim.lean and Gate.lean that give the kernel what it checks [0.1.0]
+                             Mantis, the programs Shim.lean and Gate.lean that give the kernel what it checks [0.1.1]
                              con-ron, a second kernel, asked beside the first [as it came with Lean 4.38.0]
 ok        protection         agents cannot write to the project (sandbox-exec)
 ok        specification      approved, 2c965f1b8f6a74c7
